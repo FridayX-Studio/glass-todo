@@ -1,6 +1,6 @@
 [package]
 name = "glass-todo"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 license = "GPL-3.0-only"
 description = "A minimal glass-style todo widget that lives in the bottom-right corner of the Windows desktop"
