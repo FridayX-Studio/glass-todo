@@ -24,6 +24,10 @@ const RADIUS: f32 = 24.0;
 const BEZEL: f32 = 18.0; // width of the bent rim; must stay <= RADIUS
 const DISPLACE: f32 = 16.0; // how far the rim pulls the background
 const DISPERSION: [f32; 3] = [0.92, 1.0, 1.08]; // per-channel bend, gives a faint colour fringe
+/// Blur radius (logical px) of the frosted centre, and how much of it shows (0 = fully clear).
+/// The rim always stays clear and lens-bent; frosting the centre keeps the text readable.
+const FROST_RADIUS: f32 = 7.0;
+const FROST: f32 = 0.85;
 /// Extra margin captured around the window, so the bent rim has something to sample.
 pub const FINE_MARGIN: f32 = 32.0;
 
@@ -205,6 +209,21 @@ impl Backdrop {
         // light comes from the top-left
         let (lx, ly) = (-std::f32::consts::FRAC_1_SQRT_2, -std::f32::consts::FRAC_1_SQRT_2);
 
+        // blurred copy of what is behind the window, for the frosted centre
+        let mut frosted: Vec<[u8; 3]> = Vec::with_capacity((w * h) as usize);
+        for j in 0..h {
+            for i in 0..w {
+                let c = self.sample(x as f32 + i as f32 + 0.5, y as f32 + j as f32 + 0.5);
+                frosted.push([c[0] as u8, c[1] as u8, c[2] as u8]);
+            }
+        }
+        let blur_radius = (FROST_RADIUS * scale).round() as usize;
+        for _ in 0..3 {
+            box_blur(&mut frosted, w as usize, h as usize, blur_radius);
+        }
+        let frost_from = bezel * 0.5;
+        let frost_to = bezel * 2.0;
+
         for j in 0..h {
             for i in 0..w {
                 let px = i as f32 + 0.5;
@@ -254,6 +273,16 @@ impl Backdrop {
                     backdrop
                 };
 
+                // frosted centre: fades in past the rim
+                let f = ((d - frost_from) / (frost_to - frost_from)).clamp(0.0, 1.0);
+                let f = f * f * (3.0 - 2.0 * f) * FROST;
+                if f > 0.0 {
+                    let b = frosted[idx];
+                    for ch in 0..3 {
+                        c[ch] += (b[ch] as f32 - c[ch]) * f;
+                    }
+                }
+
                 // a touch more saturation, like real glass
                 let l = luma(c);
                 for v in c.iter_mut() {
@@ -261,7 +290,7 @@ impl Backdrop {
                 }
                 // very light tint so text stays readable
                 for v in c.iter_mut() {
-                    *v = if dark { *v * 0.82 } else { *v * 0.88 + 255.0 * 0.12 };
+                    *v = if dark { *v * 0.70 } else { *v * 0.80 + 255.0 * 0.20 };
                 }
                 // soft sheen fading down from the top, and a brighter bent rim
                 let sheen = 0.07 * (1.0 - py / h as f32).powi(2) + 0.12 * k;
@@ -293,6 +322,42 @@ impl Backdrop {
         }
         (buffer, dark)
     }
+}
+
+/// In-place box blur, horizontal then vertical. Three passes approximate a Gaussian.
+fn box_blur(px: &mut [[u8; 3]], w: usize, h: usize, r: usize) {
+    if r == 0 || w == 0 || h == 0 {
+        return;
+    }
+    let mut line: Vec<[u8; 3]> = Vec::with_capacity(w.max(h));
+    let mut pass = |len: usize, count: usize, at: &dyn Fn(usize, usize) -> usize, px: &mut [[u8; 3]]| {
+        let span = (2 * r + 1) as u32;
+        for n in 0..count {
+            line.clear();
+            line.extend((0..len).map(|k| px[at(n, k)]));
+            let get = |k: isize| line[k.clamp(0, len as isize - 1) as usize];
+            let mut sum = [0u32; 3];
+            for k in -(r as isize)..=(r as isize) {
+                let p = get(k);
+                for c in 0..3 {
+                    sum[c] += p[c] as u32;
+                }
+            }
+            for k in 0..len {
+                let i = at(n, k);
+                for c in 0..3 {
+                    px[i][c] = (sum[c] / span) as u8;
+                }
+                let add = get(k as isize + r as isize + 1);
+                let sub = get(k as isize - r as isize);
+                for c in 0..3 {
+                    sum[c] = sum[c] + add[c] as u32 - sub[c] as u32;
+                }
+            }
+        }
+    };
+    pass(w, h, &|row, k| row * w + k, px);
+    pass(h, w, &|col, k| k * w + col, px);
 }
 
 #[inline]

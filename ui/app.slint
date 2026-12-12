@@ -8,7 +8,7 @@ export global Style {
     // true when the wallpaper behind the window is dark, so text turns light
     in-out property <bool> dark: false;
     out property <color> fg: dark ? #f5f5f7 : #1d1d1f;
-    out property <color> fg-dim: dark ? #f5f5f799 : #1d1d1f85;
+    out property <color> fg-dim: dark ? #f5f5f7b8 : #1d1d1fa0;
     out property <color> hover: dark ? #ffffff14 : #ffffff40;
     out property <color> field: dark ? #ffffff14 : #ffffff52;
     out property <color> edge: dark ? #ffffff2e : #ffffffa0;
@@ -69,7 +69,7 @@ component ItemRow inherits Rectangle {
                 text: root.item.text;
                 color: Style.fg;
                 opacity: root.item.done ? 0.45 : 1;
-                font-size: root.item.sub ? 13.5px : 14px;
+                font-size: root.item.sub ? 14px : 15px;
                 vertical-alignment: center;
                 overflow: elide;
             }
@@ -97,28 +97,28 @@ component Group inherits VerticalLayout {
     callback toggled(int);
 
     Rectangle {
-        height: 28px;
-        opacity: root.items.length == 0 ? 0.4 : 0.75;
+        height: 32px;
+        opacity: root.items.length == 0 ? 0.45 : 1;
         HorizontalLayout {
             padding-left: 8px;
             padding-right: 8px;
-            padding-top: 4px;
+            padding-top: 8px;
             spacing: 7px;
             VerticalLayout {
                 alignment: center;
                 Rectangle {
-                    width: 7px;
-                    height: 7px;
-                    border-radius: 3.5px;
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
                     background: root.accent;
                 }
             }
             Text {
                 horizontal-stretch: 0;
                 text: root.name;
-                color: Style.fg;
-                font-size: 12px;
-                font-weight: 600;
+                color: root.accent;
+                font-size: 13px;
+                font-weight: 700;
                 vertical-alignment: center;
             }
             Rectangle { horizontal-stretch: 1; }
@@ -233,15 +233,15 @@ export component App inherits Window {
             Text {
                 horizontal-stretch: 0;
                 text: root.date-text;
-                font-size: 22px;
-                font-weight: 600;
+                font-size: 26px;
+                font-weight: 700;
                 color: Style.fg;
                 vertical-alignment: bottom;
             }
             Text {
                 horizontal-stretch: 0;
                 text: root.weekday-text;
-                font-size: 13px;
+                font-size: 14px;
                 color: Style.fg-dim;
                 vertical-alignment: bottom;
             }
