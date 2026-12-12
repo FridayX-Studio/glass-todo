@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Glass Todo 示意图</title>
+<style>
+  :root {
+    --font: "SF Pro Display", "Segoe UI Variable Display", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+    --urgent: #ff5f57;
+    --todo: #0a84ff;
+    --long: #bf5af2;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: var(--font);
+    background: #111214;
+    color: #f2f2f2;
+    padding: 40px 16px 80px;
+    display: flex; flex-direction: column; align-items: center; gap: 28px;
+    -webkit-font-smoothing: antialiased;
+  }
+  h1 { font-size: 20px; font-weight: 500; letter-spacing: .2px; }
+  .caption { font-size: 13px; color: #9a9a9f; margin-top: -18px; text-align: center; line-height: 1.7; }
+  .label { font-size: 13px; color: #9a9a9f; align-self: center; margin-bottom: -16px; }
+
+  .desk {
+    position: relative; width: min(980px, 100%); height: 620px; flex: none; border-radius: 14px; overflow: hidden;
+    box-shadow: 0 30px 80px rgba(0,0,0,.5);
+  }
+  .wall-light {
+    background:
+      radial-gradient(60% 70% at 85% 80%, #ff9a6b 0%, transparent 60%),
+      radial-gradient(55% 60% at 70% 40%, #ff5fa2 0%, transparent 60%),
+      radial-gradient(70% 80% at 20% 30%, #6a8cff 0%, transparent 60%),
+      radial-gradient(60% 60% at 30% 90%, #43d9c4 0%, transparent 60%),
+      linear-gradient(135deg, #8fb3ff, #ffc6a8);
+  }
+  .wall-dark {
+    background:
+      radial-gradient(50% 60% at 80% 75%, #3b2a8f 0%, transparent 60%),
+      radial-gradient(45% 55% at 65% 35%, #0f5a7a 0%, transparent 60%),
+      radial-gradient(60% 70% at 15% 25%, #5b1d5e 0%, transparent 60%),
+      linear-gradient(160deg, #0b0d1a, #1a1033);
+  }
+  .icons { position: absolute; left: 22px; top: 22px; display: grid; gap: 22px; }
+  .icons div { width: 46px; height: 46px; border-radius: 12px; background: rgba(255,255,255,.28); }
+  .taskbar {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 48px;
+    background: rgba(32,32,36,.55); backdrop-filter: blur(30px) saturate(160%);
+    border-top: 1px solid rgba(255,255,255,.08);
+    display: flex; align-items: center; justify-content: center; gap: 10px;
+  }
+  .taskbar i { width: 28px; height: 28px; border-radius: 7px; background: rgba(255,255,255,.22); display: block; }
+  .taskbar .tray { position: absolute; right: 14px; font-size: 12px; color: #eee; text-align: right; line-height: 1.35; }
+
+  /* ---------- glass ---------- */
+  .glass {
+    position: absolute;
+    border-radius: 24px;
+    background: linear-gradient(160deg, rgba(255,255,255,.30), rgba(255,255,255,.12));
+    backdrop-filter: blur(28px) saturate(190%) brightness(1.05);
+    -webkit-backdrop-filter: blur(28px) saturate(190%) brightness(1.05);
+    border: 1px solid rgba(255,255,255,.38);
+    box-shadow:
+      inset 0 1px 0 rgba(255,255,255,.75),
+      inset 0 -1px 0 rgba(255,255,255,.15),
+      inset 0 0 24px rgba(255,255,255,.10),
+      0 18px 50px rgba(0,0,0,.22);
+    color: #1d1d1f;
+    overflow: hidden;
+  }
+  .glass::before {
+    content: ""; position: absolute; inset: 0; pointer-events: none; border-radius: inherit;
+    background: radial-gradient(120% 60% at 20% -10%, rgba(255,255,255,.55), transparent 55%);
+    mix-blend-mode: soft-light;
+  }
+  .dark .glass {
+    background: linear-gradient(160deg, rgba(40,40,48,.50), rgba(20,20,26,.35));
+    border-color: rgba(255,255,255,.14);
+    box-shadow:
+      inset 0 1px 0 rgba(255,255,255,.22),
+      inset 0 0 24px rgba(255,255,255,.04),
+      0 18px 50px rgba(0,0,0,.45);
+    color: #f5f5f7;
+  }
+  .widget { right: 16px; bottom: 64px; width: 320px; padding: 16px 14px 12px; }
+
+  .head { display: flex; align-items: baseline; justify-content: space-between; padding: 0 6px 10px; }
+  .date { font-size: 22px; font-weight: 600; letter-spacing: -.3px; }
+  .date small { font-size: 13px; font-weight: 400; opacity: .6; margin-left: 6px; letter-spacing: 0; }
+  .head .gear { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; opacity: .55; font-size: 15px; }
+
+  .group { margin-top: 6px; }
+  .ghead { display: flex; align-items: center; gap: 7px; padding: 6px 8px 4px; font-size: 12px; font-weight: 600; opacity: .7; letter-spacing: .3px; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; }
+  .ghead .n { margin-left: auto; font-weight: 500; opacity: .7; }
+  .collapsed .ghead { opacity: .4; }
+
+  .item { display: flex; align-items: flex-start; gap: 10px; padding: 7px 8px; border-radius: 12px; font-size: 14px; line-height: 20px; cursor: default; transition: background .2s; }
+  .item:hover { background: rgba(255,255,255,.22); }
+  .dark .item:hover { background: rgba(255,255,255,.07); }
+  .item.sub { padding-left: 36px; font-size: 13.5px; }
+  .box {
+    flex: none; width: 18px; height: 18px; margin-top: 1px; border-radius: 50%;
+    border: 1.5px solid currentColor; opacity: .45; display: grid; place-items: center; transition: all .25s;
+  }
+  .item.done .box { opacity: 1; border-color: transparent; background: var(--c, var(--todo)); }
+  .item.done .box::after { content: ""; width: 5px; height: 9px; border: solid #fff; border-width: 0 2px 2px 0; transform: translateY(-1px) rotate(45deg); }
+  .item.done .txt { text-decoration: line-through; opacity: .45; }
+  .meta { margin-left: auto; font-size: 11px; opacity: .45; white-space: nowrap; padding-top: 1px; }
+
+  .input {
+    margin-top: 10px; display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 6px 0 12px; border-radius: 14px;
+    background: rgba(255,255,255,.28); box-shadow: inset 0 1px 0 rgba(255,255,255,.6), inset 0 0 0 1px rgba(255,255,255,.25);
+    font-size: 14px;
+  }
+  .dark .input { background: rgba(255,255,255,.07); box-shadow: inset 0 1px 0 rgba(255,255,255,.12), inset 0 0 0 1px rgba(255,255,255,.06); }
+  .input .ph { opacity: .45; flex: 1; }
+  .chip { font-size: 12px; padding: 3px 9px; border-radius: 999px; background: rgba(255,255,255,.45); display: flex; align-items: center; gap: 5px; }
+  .dark .chip { background: rgba(255,255,255,.12); }
+  .kbd { font-size: 11px; opacity: .4; padding-right: 4px; }
+
+  /* settings & history */
+  .panel { width: 320px; padding: 16px 14px 14px; }
+  .ptitle { display: flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 600; padding: 0 6px 12px; }
+  .ptitle .back { opacity: .5; font-size: 18px; }
+  .row { display: flex; align-items: center; justify-content: space-between; padding: 11px 10px; font-size: 14px; }
+  .rows { border-radius: 14px; background: rgba(255,255,255,.22); margin-bottom: 10px; }
+  .rows .row + .row { border-top: 1px solid rgba(0,0,0,.06); }
+  .rows .v { font-size: 13px; opacity: .55; }
+  .switch { width: 40px; height: 24px; border-radius: 999px; background: #34c759; position: relative; box-shadow: inset 0 0 0 1px rgba(0,0,0,.05); }
+  .switch::after { content: ""; position: absolute; right: 2px; top: 2px; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 2px 5px rgba(0,0,0,.25); }
+  .switch.off { background: rgba(120,120,128,.32); }
+  .switch.off::after { right: auto; left: 2px; }
+  .search { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px; border-radius: 12px; background: rgba(255,255,255,.3); font-size: 14px; box-shadow: inset 0 1px 0 rgba(255,255,255,.55); }
+  .seg { display: flex; gap: 4px; padding: 3px; margin: 10px 0 8px; border-radius: 11px; background: rgba(255,255,255,.2); font-size: 12px; }
+  .seg span { flex: 1; text-align: center; padding: 5px 0; border-radius: 8px; opacity: .6; }
+  .seg .on { background: rgba(255,255,255,.75); opacity: 1; box-shadow: 0 1px 4px rgba(0,0,0,.1); font-weight: 600; }
+  .hday { font-size: 12px; font-weight: 600; opacity: .5; padding: 10px 8px 2px; }
+  .hitem { display: flex; gap: 8px; align-items: center; padding: 6px 8px; font-size: 13.5px; }
+  .hitem .dot { flex: none; }
+  .hitem .t { flex: 1; opacity: .85; }
+  .hitem .tm { font-size: 11px; opacity: .45; }
+  .hl { background: rgba(255,214,10,.55); border-radius: 3px; padding: 0 1px; }
+
+  .notes { width: min(980px, 100%); display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+  .note { background: #1b1c1f; border: 1px solid #2a2b2f; border-radius: 12px; padding: 14px 16px; font-size: 13px; line-height: 1.7; color: #c7c7cc; }
+  .note b { color: #f2f2f2; font-weight: 500; display: block; margin-bottom: 4px; }
+</style>
+</head>
+<body>
+
+<h1>Glass Todo 示意图</h1>
+<p class="caption">窗口嵌在桌面层，固定在右下角，宽 320px。下面的勾选框可以点。<br>为了模拟壁纸透出来的效果，示意图里的玻璃用浏览器的模糊来画；真正的软件里用 Windows 11 的 Acrylic。</p>
+
+<!-- 1. light -->
+<p class="label">① 主窗口，浅色壁纸</p>
+<div class="desk wall-light">
+  <div class="icons"><div></div><div></div><div></div></div>
+  <div class="glass widget">
+    <div class="head">
+      <div class="date">12月12日<small>周六</small></div>
+      <div class="gear">⚙</div>
+    </div>
+
+    <div class="group" style="--c: var(--urgent)">
+      <div class="ghead"><span class="dot" style="background:var(--urgent)"></span>紧急<span class="n">2</span></div>
+      <div class="item"><span class="box"></span><span class="txt">给房东转账</span></div>
+      <div class="item"><span class="box"></span><span class="txt">回复客户邮件</span><span class="meta">今天</span></div>
+    </div>
+
+    <div class="group" style="--c: var(--todo)">
+      <div class="ghead"><span class="dot" style="background:var(--todo)"></span>待办<span class="n">4</span></div>
+      <div class="item"><span class="box"></span><span class="txt">写周报</span></div>
+      <div class="item sub done"><span class="box"></span><span class="txt">收集本周数据</span></div>
+      <div class="item sub"><span class="box"></span><span class="txt">整理成表格</span></div>
+      <div class="item done"><span class="box"></span><span class="txt">买牛奶</span></div>
+    </div>
+
+    <div class="group" style="--c: var(--long)">
+      <div class="ghead"><span class="dot" style="background:var(--long)"></span>长期<span class="n">1</span></div>
+      <div class="item"><span class="box"></span><span class="txt">每周跑步三次</span></div>
+    </div>
+
+    <div class="input"><span class="ph">添加待办…</span><span class="chip"><span class="dot" style="background:var(--todo)"></span>待办</span></div>
+  </div>
+  <div class="taskbar"><i></i><i></i><i></i><i></i><i></i><div class="tray">16:53<br>2026/12/12</div></div>
+</div>
+
+<!-- 2. dark -->
+<p class="label">② 主窗口，深色壁纸（自动跟随系统深浅色）</p>
+<div class="desk wall-dark dark">
+  <div class="icons"><div style="background:rgba(255,255,255,.12)"></div><div style="background:rgba(255,255,255,.12)"></div></div>
+  <div class="glass widget">
+    <div class="head">
+      <div class="date">12月12日<small>周六</small></div>
+      <div class="gear">⚙</div>
+    </div>
+    <div class="group" style="--c: var(--urgent)">
+      <div class="ghead"><span class="dot" style="background:var(--urgent)"></span>紧急<span class="n">1</span></div>
+      <div class="item"><span class="box"></span><span class="txt">给房东转账</span></div>
+    </div>
+    <div class="group" style="--c: var(--todo)">
+      <div class="ghead"><span class="dot" style="background:var(--todo)"></span>待办<span class="n">3</span></div>
+      <div class="item"><span class="box"></span><span class="txt">写周报</span></div>
+      <div class="item done"><span class="box"></span><span class="txt">买牛奶</span></div>
+      <div class="item"><span class="box"></span><span class="txt">预约体检</span></div>
+    </div>
+    <div class="group collapsed">
+      <div class="ghead"><span class="dot" style="background:var(--long)"></span>长期<span class="n">0</span></div>
+    </div>
+    <div class="input"><span class="ph">添加待办…</span><span class="kbd">Win+Alt+T</span></div>
+  </div>
+  <div class="taskbar"><i></i><i></i><i></i><i></i><i></i><div class="tray">23:10<br>2026/12/12</div></div>
+</div>
+
+<!-- 3. settings + history -->
+<p class="label">③ 点 ⚙ 进入设置；历史查询藏在设置里面</p>
+<div class="desk wall-light">
+  <div class="glass panel" style="right: 352px; bottom: 64px;">
+    <div class="ptitle"><span class="back">‹</span>设置</div>
+    <div class="rows">
+      <div class="row">开机自启<span class="switch"></span></div>
+      <div class="row">唤出快捷键<span class="v">Win+Alt+T</span></div>
+    </div>
+    <div class="rows">
+      <div class="row">数据目录<span class="v">AppData › glass-todo</span></div>
+      <div class="row">历史记录<span class="v">›</span></div>
+    </div>
+    <div class="rows">
+      <div class="row">退出<span class="v"></span></div>
+    </div>
+  </div>
+
+  <div class="glass panel" style="right: 16px; bottom: 64px;">
+    <div class="ptitle"><span class="back">‹</span>历史记录</div>
+    <div class="search"><span style="opacity:.5">⌕</span><span>周报</span></div>
+    <div class="seg"><span>全部</span><span class="on">近 7 天</span><span>本月</span><span>自定义</span></div>
+    <div class="hday">12月11日 周五</div>
+    <div class="hitem"><span class="dot" style="background:var(--todo)"></span><span class="t">写<span class="hl">周报</span>（第 49 周）</span><span class="tm">17:40</span></div>
+    <div class="hday">12月6日 周日</div>
+    <div class="hitem"><span class="dot" style="background:var(--urgent)"></span><span class="t">补交上周<span class="hl">周报</span></span><span class="tm">10:05</span></div>
+    <div class="hitem"><span class="dot" style="background:var(--todo)"></span><span class="t"><span class="hl">周报</span>模板改版</span><span class="tm">09:30</span></div>
+  </div>
+  <div class="taskbar"><i></i><i></i><i></i><i></i><i></i><div class="tray">16:53<br>2026/12/12</div></div>
+</div>
+
+<div class="notes">
+  <div class="note"><b>主窗口</b>日期做标题，三个分类上下排列，空的分类自动变淡收起。勾掉的事项划线变淡，留到当天结束。</div>
+  <div class="note"><b>输入</b>底部输入框选分类；Tab 缩进成子项。平时 ⚙ 和输入框都很淡，鼠标移上去才明显。</div>
+  <div class="note"><b>设置</b>设置和历史都在同一块玻璃里翻页，不另开窗口。历史按关键词查，结果里高亮匹配的字，可以按日期范围筛选。</div>
+</div>
+
+<script>
+  document.querySelectorAll('.item').forEach(el => el.addEventListener('click', () => el.classList.toggle('done')));
+</script>
+</body>
+</html>

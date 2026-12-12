@@ -1,0 +1,312 @@
+export struct TodoItem {
+    text: string,
+    done: bool,
+    sub: bool,
+}
+
+export global Style {
+    in-out property <bool> dark: false;
+    // false when the system blur could not be applied: draw a more opaque panel instead
+    in-out property <bool> blur: true;
+    out property <color> fg: dark ? #f5f5f7 : #1d1d1f;
+    out property <color> fg-dim: dark ? #f5f5f78c : #1d1d1f80;
+    out property <color> hover: dark ? #ffffff12 : #ffffff38;
+    out property <color> field: dark ? #ffffff12 : #ffffff47;
+    out property <color> edge: dark ? #ffffff26 : #ffffff99;
+}
+
+component Check inherits Rectangle {
+    in property <bool> checked;
+    in property <color> accent;
+    width: 18px;
+    height: 18px;
+    border-radius: 9px;
+    border-width: root.checked ? 0px : 1.5px;
+    border-color: Style.fg-dim;
+    background: root.checked ? root.accent : transparent;
+    animate background { duration: 180ms; }
+
+    if root.checked: Path {
+        width: 18px;
+        height: 18px;
+        viewbox-width: 18;
+        viewbox-height: 18;
+        commands: "M 5 9.2 L 7.8 12 L 13 6.5";
+        stroke: white;
+        stroke-width: 2px;
+        fill: transparent;
+    }
+}
+
+component ItemRow inherits Rectangle {
+    in property <TodoItem> item;
+    in property <color> accent;
+    callback toggled();
+
+    height: 34px;
+    border-radius: 10px;
+    background: ta.has-hover ? Style.hover : transparent;
+    animate background { duration: 150ms; }
+
+    HorizontalLayout {
+        padding-left: root.item.sub ? 36px : 8px;
+        padding-right: 8px;
+        spacing: 10px;
+
+        VerticalLayout {
+            alignment: center;
+            Check {
+                checked: root.item.done;
+                accent: root.accent;
+            }
+        }
+
+        Rectangle {
+            horizontal-stretch: 1;
+            label := Text {
+                x: 0;
+                width: min(self.preferred-width, parent.width);
+                height: parent.height;
+                text: root.item.text;
+                color: Style.fg;
+                opacity: root.item.done ? 0.45 : 1;
+                font-size: root.item.sub ? 13.5px : 14px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            // strikethrough
+            Rectangle {
+                x: 0;
+                y: parent.height / 2;
+                width: label.width;
+                height: 1px;
+                background: Style.fg;
+                opacity: root.item.done ? 0.45 : 0;
+            }
+        }
+    }
+
+    ta := TouchArea {
+        clicked => { root.toggled(); }
+    }
+}
+
+component Group inherits VerticalLayout {
+    in property <string> name;
+    in property <color> accent;
+    in property <[TodoItem]> items;
+    callback toggled(int);
+
+    Rectangle {
+        height: 28px;
+        opacity: root.items.length == 0 ? 0.4 : 0.75;
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
+            padding-top: 4px;
+            spacing: 7px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 7px;
+                    height: 7px;
+                    border-radius: 3.5px;
+                    background: root.accent;
+                }
+            }
+            Text {
+                horizontal-stretch: 0;
+                text: root.name;
+                color: Style.fg;
+                font-size: 12px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                horizontal-stretch: 0;
+                text: root.items.length;
+                color: Style.fg-dim;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    for it[i] in root.items: ItemRow {
+        item: it;
+        accent: root.accent;
+        toggled => { root.toggled(i); }
+    }
+}
+
+export component App inherits Window {
+    in property <string> date-text;
+    in property <string> weekday-text;
+    in property <[TodoItem]> urgent;
+    in property <[TodoItem]> todo;
+    in property <[TodoItem]> longterm;
+    property <int> cur-cat: 1;
+
+    callback toggle(int, int);
+    callback add(int, string);
+    // logical height of the window, so Rust can re-anchor it to the corner
+    callback resized(length);
+
+    pure function cat-color(c: int) -> color {
+        return c == 0 ? #ff5f57 : c == 1 ? #0a84ff : #bf5af2;
+    }
+    pure function cat-name(c: int) -> string {
+        return c == 0 ? "紧急" : c == 1 ? "待办" : "长期";
+    }
+
+    title: "Glass Todo";
+    no-frame: true;
+    background: transparent;
+    default-font-family: "Microsoft YaHei UI";
+    width: 320px;
+    height: body.preferred-height;
+    changed height => { root.resized(self.height); }
+
+    // glass tint over the system blur
+    Rectangle {
+        border-radius: 8px;
+        background: Style.blur
+            ? (Style.dark ? @linear-gradient(160deg, #3a3a4466 0%, #1a1a2240 100%) : @linear-gradient(160deg, #ffffff4d 0%, #ffffff14 100%))
+            : (Style.dark ? @linear-gradient(160deg, #2c2c34f2 0%, #1c1c22f2 100%) : @linear-gradient(160deg, #f8f8fbf2 0%, #ececf2f2 100%));
+        border-width: 1px;
+        border-color: Style.edge;
+    }
+    // soft highlight in the top-left corner
+    Rectangle {
+        x: -80px;
+        y: -170px;
+        width: 340px;
+        height: 340px;
+        opacity: Style.dark ? 0.25 : 1;
+        background: @radial-gradient(circle, #ffffff55 0%, #ffffff00 70%);
+    }
+
+    body := VerticalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        padding-top: 16px;
+        padding-bottom: 12px;
+
+        HorizontalLayout {
+            padding-left: 6px;
+            padding-right: 6px;
+            padding-bottom: 6px;
+            spacing: 6px;
+            Text {
+                horizontal-stretch: 0;
+                text: root.date-text;
+                font-size: 22px;
+                font-weight: 600;
+                color: Style.fg;
+                vertical-alignment: bottom;
+            }
+            Text {
+                horizontal-stretch: 0;
+                text: root.weekday-text;
+                font-size: 13px;
+                color: Style.fg-dim;
+                vertical-alignment: bottom;
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+
+        Group {
+            name: "紧急";
+            accent: root.cat-color(0);
+            items: root.urgent;
+            toggled(i) => { root.toggle(0, i); }
+        }
+        Group {
+            name: "待办";
+            accent: root.cat-color(1);
+            items: root.todo;
+            toggled(i) => { root.toggle(1, i); }
+        }
+        Group {
+            name: "长期";
+            accent: root.cat-color(2);
+            items: root.longterm;
+            toggled(i) => { root.toggle(2, i); }
+        }
+
+        Rectangle { height: 10px; }
+
+        Rectangle {
+            height: 38px;
+            border-radius: 12px;
+            background: Style.field;
+            border-width: 1px;
+            border-color: Style.edge;
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 8px;
+                spacing: 8px;
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    Text {
+                        x: 0;
+                        height: parent.height;
+                        visible: input.text == "";
+                        text: "添加待办…";
+                        color: Style.fg-dim;
+                        font-size: 14px;
+                        vertical-alignment: center;
+                    }
+                    input := TextInput {
+                        width: parent.width;
+                        height: parent.height;
+                        single-line: true;
+                        vertical-alignment: center;
+                        font-size: 14px;
+                        color: Style.fg;
+                        accepted => {
+                            root.add(root.cur-cat, self.text);
+                            self.text = "";
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        height: 22px;
+                        width: chip-row.preferred-width;
+                        border-radius: 11px;
+                        background: Style.dark ? #ffffff1f : #ffffff73;
+                        chip-row := HorizontalLayout {
+                            padding-left: 9px;
+                            padding-right: 9px;
+                            spacing: 5px;
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 6px;
+                                    height: 6px;
+                                    border-radius: 3px;
+                                    background: root.cat-color(root.cur-cat);
+                                }
+                            }
+                            Text {
+                                text: root.cat-name(root.cur-cat);
+                                font-size: 12px;
+                                color: Style.fg;
+                                vertical-alignment: center;
+                            }
+                        }
+                        TouchArea {
+                            clicked => { root.cur-cat = root.cur-cat == 2 ? 0 : root.cur-cat + 1; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
