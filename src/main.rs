@@ -14,53 +14,125 @@ slint::include_modules!();
 
 const WEEKDAYS: [&str; 7] = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 
-/// Logical width of the window; must match `width` in ui/app.slint.
-const WIDTH: f32 = 320.0;
+/// Default logical window size, and the smallest it can be resized to.
+const DEFAULT_SIZE: (f32, f32) = (320.0, 440.0);
+const MIN_SIZE: (f32, f32) = (240.0, 180.0);
 /// Logical gap kept between a snapped window and the screen edge / taskbar.
 const MARGIN: f32 = 12.0;
 /// Logical distance from an edge within which a released window snaps to it.
 const SNAP: f32 = 48.0;
 
-/// Where the window is. The bottom edge is the anchor, so the list grows upwards.
+/// Where the window is. The bottom edge is the anchor, so a taller window grows upwards.
+/// x and bottom are physical pixels; width and height are logical.
 struct Placement {
     x: i32,
     bottom: i32,
-    logical_height: f32,
+    width: f32,
+    height: f32,
     scale: f32,
 }
 
-/// Owns the window position and the glass backdrop, and keeps the two in sync.
+impl Placement {
+    fn physical_size(&self) -> (i32, i32) {
+        ((self.width * self.scale).round().max(1.0) as i32, (self.height * self.scale).round().max(1.0) as i32)
+    }
+
+    /// Keeps the window inside the work area.
+    fn clamp(&mut self) {
+        let wa = platform::work_area();
+        let max_w = (wa.right - wa.left) as f32 / self.scale;
+        let max_h = (wa.bottom - wa.top) as f32 / self.scale;
+        self.width = self.width.clamp(MIN_SIZE.0.min(max_w), max_w);
+        self.height = self.height.clamp(MIN_SIZE.1.min(max_h), max_h);
+        let (w, h) = self.physical_size();
+        self.x = self.x.clamp(wa.left, (wa.right - w).max(wa.left));
+        self.bottom = self.bottom.clamp((wa.top + h).min(wa.bottom), wa.bottom);
+    }
+}
+
+/// Owns the window position and size and the glass backdrop, and keeps them in sync.
 struct Shell {
     ui: slint::Weak<App>,
     place: RefCell<Placement>,
     backdrop: RefCell<glass::Backdrop>,
+    /// Capturing the desktop layer works; otherwise we fall back to the wallpaper file.
+    desktop_capture: Cell<bool>,
+    /// Being dragged, resized or gliding into place.
+    moving: Cell<bool>,
     wallpaper_sig: RefCell<String>,
     snap_anim: Timer,
-    wallpaper_watch: Timer,
+    watch: Timer,
 }
 
 impl Shell {
-    fn size(p: &Placement) -> (i32, i32) {
-        ((WIDTH * p.scale).round() as i32, (p.logical_height * p.scale).round().max(1.0) as i32)
-    }
-
-    /// Clamps the window to the work area, moves it, and redraws the glass for its new spot.
+    /// Applies size and position to the window and redraws the glass for its spot.
     fn refresh(&self) {
         let Some(ui) = self.ui.upgrade() else { return };
         let mut p = self.place.borrow_mut();
-        let (w, h) = Self::size(&p);
-        let wa = platform::work_area();
-        p.x = p.x.clamp(wa.left, (wa.right - w).max(wa.left));
-        p.bottom = p.bottom.clamp((wa.top + h).min(wa.bottom), wa.bottom);
+        p.clamp();
+        let (w, h) = p.physical_size();
         let y = p.bottom - h;
+        ui.set_win_width(p.width);
+        ui.set_win_height(p.height);
         ui.window().set_position(PhysicalPosition::new(p.x, y));
         let (pixels, dark) = self.backdrop.borrow().render(p.x, y, w as u32, h as u32, p.scale);
         ui.set_glass(Image::from_rgb8(pixels));
         ui.global::<Style>().set_dark(dark);
     }
 
-    fn drag_by(&self, dx: f32, dy: f32) {
+    /// Re-captures the desktop around the window. Returns true if what is behind changed.
+    fn capture_fine(&self) -> bool {
+        if !self.desktop_capture.get() {
+            return false;
+        }
+        let (x, y, w, h) = {
+            let p = self.place.borrow();
+            let (w, h) = p.physical_size();
+            let m = (glass::FINE_MARGIN * p.scale).round() as i32;
+            (p.x - m, p.bottom - h - m, w + 2 * m, h + 2 * m)
+        };
+        match platform::capture_desktop(|cap| glass::Layer::fine(cap, x, y, w, h)) {
+            Some(Some(layer)) => {
+                let mut b = self.backdrop.borrow_mut();
+                if b.fine.as_ref() == Some(&layer) {
+                    return false;
+                }
+                b.fine = Some(layer);
+                true
+            }
+            Some(None) => false,
+            None => {
+                // Windows would not render the desktop: use the wallpaper file from now on.
+                self.desktop_capture.set(false);
+                let (sw, sh) = platform::screen_size();
+                *self.backdrop.borrow_mut() = glass::Backdrop::from_wallpaper(&platform::wallpaper(), sw, sh);
+                true
+            }
+        }
+    }
+
+    /// Start of a drag or resize: keep a low-resolution copy of the whole desktop meanwhile.
+    fn begin_move(&self) {
         self.snap_anim.stop();
+        if self.moving.replace(true) || !self.desktop_capture.get() {
+            return;
+        }
+        if let Some(coarse) = platform::capture_desktop(|cap| glass::Layer::coarse(cap)) {
+            self.backdrop.borrow_mut().coarse = Some(coarse);
+        }
+    }
+
+    /// The window has settled: capture its new surroundings sharply and free the big copy.
+    fn settle(&self) {
+        self.moving.set(false);
+        if self.desktop_capture.get() {
+            self.capture_fine();
+            self.backdrop.borrow_mut().coarse = None;
+        }
+        self.refresh();
+    }
+
+    fn drag_by(&self, dx: f32, dy: f32) {
         {
             let mut p = self.place.borrow_mut();
             p.x += (dx * p.scale).round() as i32;
@@ -69,11 +141,36 @@ impl Shell {
         self.refresh();
     }
 
+    /// `edges`: 1 left, 2 top, 4 right, 8 bottom. The opposite edges stay put.
+    fn resize_by(&self, edges: i32, dx: f32, dy: f32) {
+        {
+            let mut p = self.place.borrow_mut();
+            if edges & 1 != 0 {
+                let width = (p.width - dx).max(MIN_SIZE.0);
+                p.x += ((p.width - width) * p.scale).round() as i32;
+                p.width = width;
+            }
+            if edges & 4 != 0 {
+                p.width = (p.width + dx).max(MIN_SIZE.0);
+            }
+            if edges & 2 != 0 {
+                p.height = (p.height - dy).max(MIN_SIZE.1);
+            }
+            if edges & 8 != 0 {
+                let height = (p.height + dy).max(MIN_SIZE.1);
+                p.bottom += ((height - p.height) * p.scale).round() as i32;
+                p.height = height;
+            }
+        }
+        self.refresh();
+    }
+
     /// On release: glide to the right / bottom edge if close to it, then remember the spot.
     fn drag_end(self: &Rc<Self>) {
-        let (from, to) = {
-            let p = self.place.borrow();
-            let (w, _) = Self::size(&p);
+        let (from, to, size) = {
+            let mut p = self.place.borrow_mut();
+            p.clamp();
+            let (w, _) = p.physical_size();
             let wa = platform::work_area();
             let snap = (SNAP * p.scale) as i32;
             let margin = (MARGIN * p.scale).round() as i32;
@@ -84,10 +181,11 @@ impl Shell {
             if wa.bottom - p.bottom < snap {
                 to.1 = wa.bottom - margin;
             }
-            ((p.x, p.bottom), to)
+            ((p.x, p.bottom), to, (p.width, p.height))
         };
-        save_position(to);
+        save_layout(to, size);
         if from == to {
+            self.settle();
             return;
         }
 
@@ -108,39 +206,52 @@ impl Shell {
             me.refresh();
             if n >= STEPS {
                 me.snap_anim.stop();
+                me.settle();
             }
         });
     }
 
-    /// Reloads the backdrop when the wallpaper or screen changes.
-    fn check_wallpaper(&self) {
+    /// Every few seconds: pick up new icons, files or a new wallpaper behind the window.
+    fn check_background(&self) {
+        if self.moving.get() {
+            return;
+        }
+        if self.desktop_capture.get() {
+            if self.capture_fine() {
+                self.refresh();
+            }
+            return;
+        }
         let sig = platform::wallpaper_signature();
         if *self.wallpaper_sig.borrow() == sig {
             return;
         }
         *self.wallpaper_sig.borrow_mut() = sig;
         let (sw, sh) = platform::screen_size();
-        *self.backdrop.borrow_mut() = glass::Backdrop::load(&platform::wallpaper(), sw, sh);
+        *self.backdrop.borrow_mut() = glass::Backdrop::from_wallpaper(&platform::wallpaper(), sw, sh);
         self.refresh();
     }
 }
 
-fn position_file() -> Option<std::path::PathBuf> {
+fn layout_file() -> Option<std::path::PathBuf> {
     platform::config_dir().map(|d| d.join("window.txt"))
 }
 
-fn load_position() -> Option<(i32, i32)> {
-    let text = std::fs::read_to_string(position_file()?).ok()?;
-    let mut it = text.split_whitespace().filter_map(|v| v.parse().ok());
-    Some((it.next()?, it.next()?))
+/// x bottom (physical), width height (logical)
+fn load_layout() -> Option<((i32, i32), (f32, f32))> {
+    let text = std::fs::read_to_string(layout_file()?).ok()?;
+    let v: Vec<f32> = text.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+    let pos = (*v.first()? as i32, *v.get(1)? as i32);
+    let size = (v.get(2).copied().unwrap_or(DEFAULT_SIZE.0), v.get(3).copied().unwrap_or(DEFAULT_SIZE.1));
+    Some((pos, size))
 }
 
-fn save_position((x, bottom): (i32, i32)) {
-    if let Some(file) = position_file() {
+fn save_layout((x, bottom): (i32, i32), (width, height): (f32, f32)) {
+    if let Some(file) = layout_file() {
         if let Some(dir) = file.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(file, format!("{x} {bottom}"));
+        let _ = std::fs::write(file, format!("{x} {bottom} {} {}", width.round(), height.round()));
     }
 }
 
@@ -191,29 +302,34 @@ fn main() -> Result<(), slint::PlatformError> {
     let scale = platform::system_scale();
     let wa = platform::work_area();
     let margin = (MARGIN * scale).round() as i32;
-    let (x, bottom) = load_position()
-        .unwrap_or((wa.right - (WIDTH * scale).round() as i32 - margin, wa.bottom - margin));
-    let (sw, sh) = platform::screen_size();
+    let ((x, bottom), (width, height)) = load_layout().unwrap_or((
+        (wa.right - (DEFAULT_SIZE.0 * scale).round() as i32 - margin, wa.bottom - margin),
+        DEFAULT_SIZE,
+    ));
     let shell = Rc::new(Shell {
         ui: ui.as_weak(),
-        place: RefCell::new(Placement { x, bottom, logical_height: ui.get_content_height(), scale }),
-        backdrop: RefCell::new(glass::Backdrop::load(&platform::wallpaper(), sw, sh)),
+        place: RefCell::new(Placement { x, bottom, width, height, scale }),
+        backdrop: RefCell::new(glass::Backdrop { coarse: None, fine: None }),
+        desktop_capture: Cell::new(true),
+        moving: Cell::new(false),
         wallpaper_sig: RefCell::new(platform::wallpaper_signature()),
         snap_anim: Timer::default(),
-        wallpaper_watch: Timer::default(),
+        watch: Timer::default(),
     });
+    shell.capture_fine();
     shell.refresh();
 
-    ui.on_resized({
+    ui.on_drag_start({
         let shell = shell.clone();
-        move |height| {
-            shell.place.borrow_mut().logical_height = height;
-            shell.refresh();
-        }
+        move || shell.begin_move()
     });
     ui.on_drag_by({
         let shell = shell.clone();
         move |dx, dy| shell.drag_by(dx, dy)
+    });
+    ui.on_resize_by({
+        let shell = shell.clone();
+        move |edges, dx, dy| shell.resize_by(edges, dx, dy)
     });
     ui.on_drag_end({
         let shell = shell.clone();
@@ -221,9 +337,9 @@ fn main() -> Result<(), slint::PlatformError> {
     });
 
     let weak_shell = Rc::downgrade(&shell);
-    shell.wallpaper_watch.start(TimerMode::Repeated, Duration::from_secs(3), move || {
+    shell.watch.start(TimerMode::Repeated, Duration::from_secs(3), move || {
         if let Some(shell) = weak_shell.upgrade() {
-            shell.check_wallpaper();
+            shell.check_background();
         }
     });
 
@@ -231,6 +347,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let shell = shell.clone();
         move |scale| {
             shell.place.borrow_mut().scale = scale;
+            shell.capture_fine();
             shell.refresh();
         }
     });

@@ -11,14 +11,19 @@ use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
 };
+use windows_sys::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, GetDC, ReleaseDC,
+    SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+};
+use windows_sys::Win32::Storage::Xps::PrintWindow;
 use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
 use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, SystemParametersInfoW, SM_CXSCREEN, SM_CYSCREEN, SPI_GETDESKWALLPAPER,
+    FindWindowW, GetSystemMetrics, GetWindowRect, SystemParametersInfoW, SM_CXSCREEN, SM_CYSCREEN, SPI_GETDESKWALLPAPER,
     SPI_GETWORKAREA,
 };
 
-use crate::glass::{Fit, Wallpaper};
+use crate::glass::{Capture, Fit, Wallpaper};
 use crate::App;
 
 #[derive(Clone, Copy)]
@@ -82,6 +87,64 @@ pub fn work_area() -> Rect {
     } else {
         let (w, h) = screen_size();
         Rect { left: 0, top: 0, right: w as i32, bottom: h as i32 }
+    }
+}
+
+/// Screenshots the desktop layer (wallpaper and icons, without any windows on top,
+/// including ours) and passes it to `f`. None if Windows would not render it.
+pub fn capture_desktop<R>(f: impl FnOnce(&Capture) -> R) -> Option<R> {
+    const PW_RENDERFULLCONTENT: u32 = 2;
+    unsafe {
+        let class = to_wide("Progman");
+        let desktop = FindWindowW(class.as_ptr(), std::ptr::null());
+        if desktop.is_null() {
+            return None;
+        }
+        let mut r: RECT = std::mem::zeroed();
+        if GetWindowRect(desktop, &mut r) == 0 {
+            return None;
+        }
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+
+        let screen = GetDC(std::ptr::null_mut());
+        let mem = CreateCompatibleDC(screen);
+        let mut info: BITMAPINFO = std::mem::zeroed();
+        info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        info.bmiHeader.biWidth = w;
+        info.bmiHeader.biHeight = -h; // top-down
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB as _;
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        let bitmap = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        ReleaseDC(std::ptr::null_mut(), screen);
+        if bitmap.is_null() || bits.is_null() {
+            DeleteDC(mem);
+            return None;
+        }
+
+        let old = SelectObject(mem, bitmap);
+        let ok = PrintWindow(desktop, mem, PW_RENDERFULLCONTENT) != 0;
+        GdiFlush();
+        let result = if ok {
+            let capture = Capture {
+                left: r.left,
+                top: r.top,
+                width: w as u32,
+                height: h as u32,
+                bgra: std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize),
+            };
+            if capture.looks_empty() { None } else { Some(f(&capture)) }
+        } else {
+            None
+        };
+        SelectObject(mem, old);
+        DeleteObject(bitmap);
+        DeleteDC(mem);
+        result
     }
 }
 

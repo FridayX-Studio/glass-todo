@@ -139,6 +139,28 @@ component Group inherits VerticalLayout {
     }
 }
 
+// invisible strip along an edge or corner that resizes the window
+component Edge inherits TouchArea {
+    // bit set: 1 left, 2 top, 4 right, 8 bottom
+    in property <int> edges;
+    callback start();
+    callback delta(int, length, length);
+    callback end();
+    moved => {
+        if self.pressed {
+            root.delta(root.edges, self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y);
+        }
+    }
+    pointer-event(event) => {
+        if event.kind == PointerEventKind.down {
+            root.start();
+        }
+        if event.kind == PointerEventKind.up {
+            root.end();
+        }
+    }
+}
+
 export component App inherits Window {
     in property <string> date-text;
     in property <string> weekday-text;
@@ -146,14 +168,16 @@ export component App inherits Window {
     in property <[TodoItem]> todo;
     in property <[TodoItem]> longterm;
     in property <image> glass;
-    out property <length> content-height: body.preferred-height;
+    in property <length> win-width: 320px;
+    in property <length> win-height: 440px;
     property <int> cur-cat: 1;
 
     callback toggle(int, int);
     callback add(int, string);
-    // logical height of the window, so Rust can re-anchor it to the corner
-    callback resized(length);
+    callback drag-start();
     callback drag-by(length, length);
+    // which edges (see Edge) and by how much, in logical pixels
+    callback resize-by(int, length, length);
     callback drag-end();
 
     pure function cat-color(c: int) -> color {
@@ -167,9 +191,8 @@ export component App inherits Window {
     no-frame: true;
     background: #808080;
     default-font-family: "Microsoft YaHei UI";
-    width: 320px;
-    height: root.content-height;
-    changed height => { root.resized(self.height); }
+    width: root.win-width;
+    height: root.win-height;
 
     // the liquid-glass panel, rendered in Rust from the wallpaper behind the window
     Image {
@@ -187,13 +210,16 @@ export component App inherits Window {
             }
         }
         pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                root.drag-start();
+            }
             if event.kind == PointerEventKind.up {
                 root.drag-end();
             }
         }
     }
 
-    body := VerticalLayout {
+    VerticalLayout {
         padding-left: 14px;
         padding-right: 14px;
         padding-top: 16px;
@@ -222,6 +248,15 @@ export component App inherits Window {
             Rectangle { horizontal-stretch: 1; }
         }
 
+        // the list scrolls with the mouse wheel when it is taller than the window
+        list := Flickable {
+            vertical-stretch: 1;
+            interactive: false;
+            viewport-width: list.width;
+            viewport-height: groups.preferred-height;
+
+            groups := VerticalLayout {
+                width: list.width;
         Group {
             name: "紧急";
             accent: root.cat-color(0);
@@ -239,6 +274,8 @@ export component App inherits Window {
             accent: root.cat-color(2);
             items: root.longterm;
             toggled(i) => { root.toggle(2, i); }
+        }
+            }
         }
 
         Rectangle { height: 10px; }
@@ -315,4 +352,22 @@ export component App inherits Window {
             }
         }
     }
+
+    // resize handles: 6px edges, 14px corners
+    Edge { x: 0; y: 14px; width: 6px; height: parent.height - 28px; edges: 1; mouse-cursor: MouseCursor.ew-resize;
+        start => { root.drag-start(); } delta(e, dx, dy) => { root.resize-by(e, dx, dy); } end => { root.drag-end(); } }
+    Edge { x: parent.width - 6px; y: 14px; width: 6px; height: parent.height - 28px; edges: 4; mouse-cursor: MouseCursor.ew-resize;
+        start => { root.drag-start(); } delta(e, dx, dy) => { root.resize-by(e, dx, dy); } end => { root.drag-end(); } }
+    Edge { x: 14px; y: 0; width: parent.width - 28px; height: 6px; edges: 2; mouse-cursor: MouseCursor.ns-resize;
+        start => { root.drag-start(); } delta(e, dx, dy) => { root.resize-by(e, dx, dy); } end => { root.drag-end(); } }
+    Edge { x: 14px; y: parent.height - 6px; width: parent.width - 28px; height: 6px; edges: 8; mouse-cursor: MouseCursor.ns-resize;
+        start => { root.drag-start(); } delta(e, dx, dy) => { root.resize-by(e, dx, dy); } end => { root.drag-end(); } }
+    Edge { x: 0; y: 0; width: 14px; height: 14px; edges: 3; mouse-cursor: MouseCursor.nwse-resize;
+        start => { root.drag-start(); } delta(e, dx, dy) => { root.resize-by(e, dx, dy); } end => { root.drag-end(); } }
+    Edge { x: parent.width - 14px; y: 0; width: 14px; height: 14px; edges: 6; mouse-cursor: MouseCursor.nesw-resize;
+        start => { root.drag-start(); } delta(e, dx, dy) => { root.resize-by(e, dx, dy); } end => { root.drag-end(); } }
+    Edge { x: 0; y: parent.height - 14px; width: 14px; height: 14px; edges: 9; mouse-cursor: MouseCursor.nesw-resize;
+        start => { root.drag-start(); } delta(e, dx, dy) => { root.resize-by(e, dx, dy); } end => { root.drag-end(); } }
+    Edge { x: parent.width - 14px; y: parent.height - 14px; width: 14px; height: 14px; edges: 12; mouse-cursor: MouseCursor.nwse-resize;
+        start => { root.drag-start(); } delta(e, dx, dy) => { root.resize-by(e, dx, dy); } end => { root.drag-end(); } }
 }

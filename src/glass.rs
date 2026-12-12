@@ -1,18 +1,22 @@
 //! Liquid-glass backdrop.
 //!
-//! The widget lives on the desktop layer, so what sits behind it is the wallpaper.
-//! We keep a screen-sized copy of the wallpaper (capped at 1920 px wide to save memory)
-//! and, for the window's current rectangle, compute a glass panel over it:
-//! clear in the middle, lens-bent and slightly dispersed near the rim,
-//! with a specular edge highlight. Pixels outside the rounded corners are the plain
-//! wallpaper, so the opaque window blends into the desktop.
+//! The widget lives on the desktop layer, so what sits behind it is the desktop itself:
+//! wallpaper and icons. We capture that layer (or, if capturing fails, rebuild it from
+//! the wallpaper file) and, for the window's rectangle, compute a glass panel over it:
+//! clear in the middle, lens-bent and slightly dispersed near the rim, with a specular
+//! edge highlight. Pixels outside the rounded corners are the desktop unchanged, so the
+//! opaque window blends in.
+//!
+//! Memory: while idle we keep only a full-resolution crop around the window ("fine").
+//! A downscaled copy of the whole desktop ("coarse") exists only while the window is
+//! being moved or resized, or permanently in wallpaper mode.
 
 use std::path::{Path, PathBuf};
 
 use image::{imageops, ImageReader, Rgb, RgbImage};
 use slint::{Rgb8Pixel, SharedPixelBuffer};
 
-/// Widest backdrop we keep in memory (1920×1080×3 ≈ 6 MB).
+/// Widest coarse copy we keep (1920×1080×3 ≈ 6 MB).
 const MAX_CANVAS_W: f32 = 1920.0;
 
 // All in logical pixels; multiplied by the scale factor when rendering.
@@ -20,6 +24,8 @@ const RADIUS: f32 = 24.0;
 const BEZEL: f32 = 18.0; // width of the bent rim; must stay <= RADIUS
 const DISPLACE: f32 = 16.0; // how far the rim pulls the background
 const DISPERSION: [f32; 3] = [0.92, 1.0, 1.08]; // per-channel bend, gives a faint colour fringe
+/// Extra margin captured around the window, so the bent rim has something to sample.
+pub const FINE_MARGIN: f32 = 32.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Fit {
@@ -36,40 +42,108 @@ pub struct Wallpaper {
     pub background: [u8; 3],
 }
 
-pub struct Backdrop {
-    canvas: RgbImage,
-    /// canvas pixels per screen pixel
+/// A screenshot of the desktop layer: 32-bit BGRA, top-down, no row padding.
+pub struct Capture<'a> {
+    pub left: i32,
+    pub top: i32,
+    pub width: u32,
+    pub height: u32,
+    pub bgra: &'a [u8],
+}
+
+impl Capture<'_> {
+    #[inline]
+    fn rgb(&self, x: u32, y: u32) -> [u8; 3] {
+        let i = ((y * self.width + x) * 4) as usize;
+        [self.bgra[i + 2], self.bgra[i + 1], self.bgra[i]]
+    }
+
+    /// True when the capture came back (almost) all black, i.e. it did not really work.
+    pub fn looks_empty(&self) -> bool {
+        const N: u32 = 16;
+        let mut sum = 0u32;
+        for j in 0..N {
+            for i in 0..N {
+                let p = self.rgb(i * self.width / N, j * self.height / N);
+                sum += p[0] as u32 + p[1] as u32 + p[2] as u32;
+            }
+        }
+        sum < N * N * 3
+    }
+}
+
+/// An image placed on the screen: screen pixel (sx, sy) maps to ((sx-left)*factor, (sy-top)*factor).
+#[derive(PartialEq)]
+pub struct Layer {
+    img: RgbImage,
+    left: f32,
+    top: f32,
     factor: f32,
 }
 
-impl Backdrop {
-    pub fn load(wallpaper: &Wallpaper, screen_w: u32, screen_h: u32) -> Backdrop {
+impl Layer {
+    /// Whole capture, downscaled so it is at most MAX_CANVAS_W wide.
+    pub fn coarse(cap: &Capture) -> Layer {
+        let factor = (MAX_CANVAS_W / cap.width.max(1) as f32).min(1.0);
+        let w = ((cap.width as f32 * factor).round() as u32).max(1);
+        let h = ((cap.height as f32 * factor).round() as u32).max(1);
+        let img = RgbImage::from_fn(w, h, |x, y| {
+            let sx = (((x as f32 + 0.5) / factor) as u32).min(cap.width - 1);
+            let sy = (((y as f32 + 0.5) / factor) as u32).min(cap.height - 1);
+            Rgb(cap.rgb(sx, sy))
+        });
+        Layer { img, left: cap.left as f32, top: cap.top as f32, factor }
+    }
+
+    /// Full-resolution crop of the capture around a screen rectangle.
+    pub fn fine(cap: &Capture, x: i32, y: i32, w: i32, h: i32) -> Option<Layer> {
+        let x0 = (x - cap.left).clamp(0, cap.width as i32);
+        let y0 = (y - cap.top).clamp(0, cap.height as i32);
+        let x1 = (x + w - cap.left).clamp(0, cap.width as i32);
+        let y1 = (y + h - cap.top).clamp(0, cap.height as i32);
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        let img = RgbImage::from_fn((x1 - x0) as u32, (y1 - y0) as u32, |i, j| {
+            Rgb(cap.rgb(x0 as u32 + i, y0 as u32 + j))
+        });
+        Some(Layer { img, left: (cap.left + x0) as f32, top: (cap.top + y0) as f32, factor: 1.0 })
+    }
+
+    fn wallpaper(wallpaper: &Wallpaper, screen_w: u32, screen_h: u32) -> Layer {
         let factor = (MAX_CANVAS_W / screen_w.max(1) as f32).min(1.0);
         let cw = ((screen_w as f32 * factor).round() as u32).max(1);
         let ch = ((screen_h as f32 * factor).round() as u32).max(1);
-        let mut canvas = RgbImage::from_pixel(cw, ch, Rgb(wallpaper.background));
-        if let Some(img) = decode(&wallpaper.path) {
-            compose(&mut canvas, &img, wallpaper.fit, factor);
+        let mut img = RgbImage::from_pixel(cw, ch, Rgb(wallpaper.background));
+        if let Some(src) = decode(&wallpaper.path) {
+            compose(&mut img, &src, wallpaper.fit, factor);
         }
-        Backdrop { canvas, factor }
+        Layer { img, left: 0.0, top: 0.0, factor }
+    }
+
+    #[inline]
+    fn contains(&self, sx: f32, sy: f32) -> bool {
+        let x = (sx - self.left) * self.factor;
+        let y = (sy - self.top) * self.factor;
+        x >= 0.5 && y >= 0.5 && x <= self.img.width() as f32 - 0.5 && y <= self.img.height() as f32 - 0.5
     }
 
     /// Bilinear sample at a screen position (physical pixels).
     #[inline]
     fn sample(&self, sx: f32, sy: f32) -> [f32; 3] {
-        let (w, h) = self.canvas.dimensions();
-        let x = (sx * self.factor - 0.5).clamp(0.0, (w - 1) as f32);
-        let y = (sy * self.factor - 0.5).clamp(0.0, (h - 1) as f32);
+        let (w, h) = self.img.dimensions();
+        let x = ((sx - self.left) * self.factor - 0.5).clamp(0.0, (w - 1) as f32);
+        let y = ((sy - self.top) * self.factor - 0.5).clamp(0.0, (h - 1) as f32);
         let x0 = x as u32;
         let y0 = y as u32;
         let x1 = (x0 + 1).min(w - 1);
         let y1 = (y0 + 1).min(h - 1);
         let fx = x - x0 as f32;
         let fy = y - y0 as f32;
-        let p00 = self.canvas.get_pixel(x0, y0).0;
-        let p10 = self.canvas.get_pixel(x1, y0).0;
-        let p01 = self.canvas.get_pixel(x0, y1).0;
-        let p11 = self.canvas.get_pixel(x1, y1).0;
+        let p00 = self.img.get_pixel(x0, y0).0;
+        let p10 = self.img.get_pixel(x1, y0).0;
+        let p01 = self.img.get_pixel(x0, y1).0;
+        let p11 = self.img.get_pixel(x1, y1).0;
         let mut out = [0.0; 3];
         for c in 0..3 {
             let top = p00[c] as f32 + (p10[c] as f32 - p00[c] as f32) * fx;
@@ -78,8 +152,31 @@ impl Backdrop {
         }
         out
     }
+}
 
-    /// Average brightness (0–255) of the wallpaper behind a rectangle.
+pub struct Backdrop {
+    /// Whole desktop at reduced resolution; None while idle in capture mode.
+    pub coarse: Option<Layer>,
+    /// Full resolution around the window.
+    pub fine: Option<Layer>,
+}
+
+impl Backdrop {
+    pub fn from_wallpaper(wallpaper: &Wallpaper, screen_w: u32, screen_h: u32) -> Backdrop {
+        Backdrop { coarse: Some(Layer::wallpaper(wallpaper, screen_w, screen_h)), fine: None }
+    }
+
+    #[inline]
+    fn sample(&self, sx: f32, sy: f32) -> [f32; 3] {
+        match (&self.fine, &self.coarse) {
+            (Some(f), _) if f.contains(sx, sy) => f.sample(sx, sy),
+            (_, Some(c)) => c.sample(sx, sy),
+            (Some(f), None) => f.sample(sx, sy),
+            (None, None) => [128.0; 3],
+        }
+    }
+
+    /// Average brightness (0–255) of the desktop behind a rectangle.
     fn mean_luma(&self, x: i32, y: i32, w: u32, h: u32) -> f32 {
         const N: u32 = 12;
         let mut sum = 0.0;
