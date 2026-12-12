@@ -242,6 +242,63 @@ component PageHeader inherits HorizontalLayout {
     @children
 }
 
+// Single-line text field that keeps its width: long text scrolls inside it
+// so the caret stays visible, instead of pushing its neighbours away.
+component LineInput inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    in property <length> font-size: 14px;
+    callback accepted(string);
+    callback edited(string);
+    callback focus-lost(string);
+
+    public function focus-select() {
+        field.focus();
+        field.select-all();
+    }
+
+    forward-focus: field;
+    min-width: 0px;
+    preferred-width: 0px;
+    clip: true;
+
+    Text {
+        x: 0;
+        height: parent.height;
+        visible: root.text == "";
+        text: root.placeholder;
+        color: Style.fg-dim;
+        font-size: root.font-size;
+        vertical-alignment: center;
+    }
+    field := TextInput {
+        // how far the text is scrolled left, so the caret stays in view
+        property <length> scroll: 0px;
+        x: min(0px, max(parent.width - self.width - 2px, self.scroll));
+        width: max(parent.width, self.preferred-width + 2px);
+        height: parent.height;
+        text <=> root.text;
+        single-line: true;
+        vertical-alignment: center;
+        font-size: root.font-size;
+        color: Style.fg;
+        cursor-position-changed(pos) => {
+            if pos.x + self.scroll < 0px {
+                self.scroll = -pos.x;
+            } else if pos.x + self.scroll > parent.width - 2px {
+                self.scroll = parent.width - 2px - pos.x;
+            }
+        }
+        accepted => { root.accepted(self.text); }
+        edited => { root.edited(self.text); }
+        changed has-focus => {
+            if !self.has-focus {
+                root.focus-lost(self.text);
+            }
+        }
+    }
+}
+
 // ---------- todo list ----------
 
 component ItemRow inherits Rectangle {
@@ -337,24 +394,14 @@ component ItemRow inherits Rectangle {
                     opacity: root.item.done ? 0.45 : 0;
                 }
             }
-            if root.editing: TextInput {
+            if root.editing: LineInput {
                 width: parent.width;
                 height: parent.height;
                 text: root.item.text;
-                single-line: true;
-                vertical-alignment: center;
                 font-size: root.item.sub ? 14px : 15px;
-                color: Style.fg;
-                init => {
-                    self.focus();
-                    self.select-all();
-                }
-                accepted => { root.commit(self.text); }
-                changed has-focus => {
-                    if !self.has-focus {
-                        root.commit(self.text);
-                    }
-                }
+                init => { self.focus-select(); }
+                accepted(t) => { root.commit(t); }
+                focus-lost(t) => { root.commit(t); }
             }
         }
 
@@ -734,28 +781,12 @@ export component App inherits Window {
                     padding-right: 8px;
                     spacing: 8px;
 
-                    Rectangle {
+                    input := LineInput {
                         horizontal-stretch: 1;
-                        Text {
-                            x: 0;
-                            height: parent.height;
-                            visible: input.text == "";
-                            text: "添加待办…";
-                            color: Style.fg-dim;
-                            font-size: 14px;
-                            vertical-alignment: center;
-                        }
-                        input := TextInput {
-                            width: parent.width;
-                            height: parent.height;
-                            single-line: true;
-                            vertical-alignment: center;
-                            font-size: 14px;
-                            color: Style.fg;
-                            accepted => {
-                                root.add(root.cur-cat, self.text);
-                                self.text = "";
-                            }
+                        placeholder: "添加待办…";
+                        accepted(t) => {
+                            root.add(root.cur-cat, t);
+                            self.text = "";
                         }
                     }
 
@@ -1024,27 +1055,11 @@ export component App inherits Window {
                             }
                         }
                     }
-                    Rectangle {
+                    LineInput {
                         horizontal-stretch: 1;
-                        Text {
-                            x: 0;
-                            height: parent.height;
-                            visible: query.text == "";
-                            text: "按名称搜索";
-                            color: Style.fg-dim;
-                            font-size: 14px;
-                            vertical-alignment: center;
-                        }
-                        query := TextInput {
-                            width: parent.width;
-                            height: parent.height;
-                            single-line: true;
-                            vertical-alignment: center;
-                            font-size: 14px;
-                            color: Style.fg;
-                            text <=> root.history-query;
-                            edited => { root.search-history(); }
-                        }
+                        placeholder: "按名称搜索";
+                        text <=> root.history-query;
+                        edited => { root.search-history(); }
                     }
                 }
             }
@@ -1087,29 +1102,18 @@ export component App inherits Window {
                     background: Style.field;
                     border-width: 1px;
                     border-color: Style.edge;
-                    Text {
-                        x: 10px;
-                        height: parent.height;
-                        visible: (which == 0 ? root.history-from : root.history-to) == "";
-                        text: which == 0 ? "开始 2026-12-01" : "结束（可空）";
-                        color: Style.fg-dim;
-                        font-size: 12px;
-                        vertical-alignment: center;
-                    }
-                    TextInput {
+                    LineInput {
                         x: 10px;
                         width: parent.width - 20px;
                         height: parent.height;
-                        single-line: true;
-                        vertical-alignment: center;
                         font-size: 12.5px;
-                        color: Style.fg;
+                        placeholder: which == 0 ? "开始 2026-12-01" : "结束（可空）";
                         text: which == 0 ? root.history-from : root.history-to;
-                        edited => {
+                        edited(t) => {
                             if which == 0 {
-                                root.history-from = self.text;
+                                root.history-from = t;
                             } else {
-                                root.history-to = self.text;
+                                root.history-to = t;
                             }
                             root.search-history();
                         }
