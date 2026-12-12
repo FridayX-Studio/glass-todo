@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Glass Todo 图标方案</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+    background: #111214; color: #f2f2f2; padding: 36px 16px 60px;
+    display: flex; flex-direction: column; align-items: center; gap: 22px;
+  }
+  h1 { font-size: 20px; font-weight: 600; }
+  .sub { font-size: 13px; color: #9a9a9f; margin-top: -12px; }
+  .row { width: min(980px, 100%); display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 16px; }
+  .card { background: #1b1c1f; border: 1px solid #2a2b2f; border-radius: 16px; padding: 18px; display: flex; flex-direction: column; gap: 14px; }
+  .card h2 { font-size: 16px; font-weight: 600; }
+  .card p { font-size: 12.5px; color: #b0b0b5; line-height: 1.7; }
+  .hero { display: grid; place-items: center; height: 220px; border-radius: 12px;
+    background: radial-gradient(60% 70% at 80% 80%, #ff9a6b, transparent 60%), radial-gradient(60% 60% at 20% 20%, #6a8cff, transparent 60%), linear-gradient(135deg,#8fb3ff,#ffc6a8); }
+  .hero svg { width: 168px; height: 168px; filter: drop-shadow(0 14px 24px rgba(0,0,0,.28)); }
+  .sizes { display: flex; gap: 10px; }
+  .strip { flex: 1; display: flex; align-items: center; justify-content: space-around; height: 64px; border-radius: 10px; }
+  .strip.light { background: #f3f3f3; }
+  .strip.dark { background: #202020; }
+  .strip svg:nth-child(1) { width: 48px; height: 48px; }
+  .strip svg:nth-child(2) { width: 32px; height: 32px; }
+  .strip svg:nth-child(3) { width: 16px; height: 16px; }
+  .label { font-size: 11px; color: #8a8a8f; }
+</style>
+</head>
+<body>
+<h1>Glass Todo 图标方案</h1>
+<p class="sub">每个方案：大图 + 48 / 32 / 16 像素（任务栏托盘用的就是 16 像素）在浅色和深色背景上的样子</p>
+
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <!-- A -->
+    <linearGradient id="a-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5ac8fa"/><stop offset=".55" stop-color="#0a84ff"/><stop offset="1" stop-color="#5e5ce6"/>
+    </linearGradient>
+    <radialGradient id="a-lens" cx=".35" cy=".3" r=".75">
+      <stop offset="0" stop-color="#fff" stop-opacity=".55"/><stop offset=".6" stop-color="#fff" stop-opacity=".12"/><stop offset="1" stop-color="#fff" stop-opacity=".02"/>
+    </radialGradient>
+    <linearGradient id="a-rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity=".95"/><stop offset=".45" stop-color="#fff" stop-opacity=".15"/><stop offset="1" stop-color="#fff" stop-opacity=".6"/>
+    </linearGradient>
+    <!-- B -->
+    <linearGradient id="b-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffb36b"/><stop offset=".5" stop-color="#ff6fa8"/><stop offset="1" stop-color="#7a6cff"/>
+    </linearGradient>
+    <linearGradient id="b-card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity=".62"/><stop offset="1" stop-color="#fff" stop-opacity=".30"/>
+    </linearGradient>
+    <linearGradient id="b-rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fff"/><stop offset=".5" stop-color="#fff" stop-opacity=".25"/><stop offset="1" stop-color="#fff" stop-opacity=".75"/>
+    </linearGradient>
+    <!-- C -->
+    <linearGradient id="c-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1c1c2e"/><stop offset="1" stop-color="#0b0b14"/>
+    </linearGradient>
+    <radialGradient id="c-glow1" cx=".25" cy=".3" r=".6"><stop offset="0" stop-color="#ff5f57" stop-opacity=".9"/><stop offset="1" stop-color="#ff5f57" stop-opacity="0"/></radialGradient>
+    <radialGradient id="c-glow2" cx=".8" cy=".35" r=".6"><stop offset="0" stop-color="#0a84ff" stop-opacity=".95"/><stop offset="1" stop-color="#0a84ff" stop-opacity="0"/></radialGradient>
+    <radialGradient id="c-glow3" cx=".5" cy=".9" r=".6"><stop offset="0" stop-color="#bf5af2" stop-opacity=".95"/><stop offset="1" stop-color="#bf5af2" stop-opacity="0"/></radialGradient>
+    <radialGradient id="c-drop" cx=".38" cy=".32" r=".8">
+      <stop offset="0" stop-color="#fff" stop-opacity=".5"/><stop offset=".55" stop-color="#fff" stop-opacity=".14"/><stop offset="1" stop-color="#fff" stop-opacity=".05"/>
+    </radialGradient>
+    <linearGradient id="c-rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity=".95"/><stop offset=".5" stop-color="#fff" stop-opacity=".1"/><stop offset="1" stop-color="#fff" stop-opacity=".55"/>
+    </linearGradient>
+
+    <symbol id="icon-a" viewBox="0 0 256 256">
+      <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#a-bg)"/>
+      <clipPath id="a-clip"><rect x="8" y="8" width="240" height="240" rx="56"/></clipPath>
+      <g clip-path="url(#a-clip)">
+        <circle cx="70" cy="200" r="70" fill="#7af0ff" opacity=".35"/>
+        <circle cx="210" cy="60" r="60" fill="#c9a6ff" opacity=".35"/>
+      </g>
+      <rect x="44" y="44" width="168" height="168" rx="48" fill="url(#a-lens)"/>
+      <rect x="45.5" y="45.5" width="165" height="165" rx="46.5" fill="none" stroke="url(#a-rim)" stroke-width="3"/>
+      <path d="M 88 130 L 116 158 L 170 100" fill="none" stroke="#fff" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+
+    <symbol id="icon-b" viewBox="0 0 256 256">
+      <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#b-bg)"/>
+      <rect x="48" y="40" width="160" height="176" rx="34" fill="url(#b-card)"/>
+      <rect x="49.5" y="41.5" width="157" height="173" rx="32.5" fill="none" stroke="url(#b-rim)" stroke-width="3"/>
+      <circle cx="84" cy="88" r="11" fill="#ff5f57"/><rect x="106" y="81" width="72" height="14" rx="7" fill="#fff" opacity=".95"/>
+      <circle cx="84" cy="128" r="11" fill="#0a84ff"/><rect x="106" y="121" width="58" height="14" rx="7" fill="#fff" opacity=".95"/>
+      <circle cx="84" cy="168" r="11" fill="#bf5af2"/><rect x="106" y="161" width="66" height="14" rx="7" fill="#fff" opacity=".95"/>
+    </symbol>
+
+    <symbol id="icon-c" viewBox="0 0 256 256">
+      <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#c-bg)"/>
+      <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#c-glow1)"/>
+      <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#c-glow2)"/>
+      <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#c-glow3)"/>
+      <circle cx="128" cy="128" r="78" fill="url(#c-drop)"/>
+      <circle cx="128" cy="128" r="76.5" fill="none" stroke="url(#c-rim)" stroke-width="3"/>
+      <path d="M 92 130 L 117 155 L 166 104" fill="none" stroke="#fff" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+  </defs>
+</svg>
+
+<div class="row">
+  <div class="card">
+    <h2>A · 玻璃勾</h2>
+    <div class="hero"><svg><use href="#icon-a"/></svg></div>
+    <div class="sizes">
+      <div class="strip light"><svg><use href="#icon-a"/></svg><svg><use href="#icon-a"/></svg><svg><use href="#icon-a"/></svg></div>
+      <div class="strip dark"><svg><use href="#icon-a"/></svg><svg><use href="#icon-a"/></svg><svg><use href="#icon-a"/></svg></div>
+    </div>
+    <p>蓝紫渐变底，中间一块带高光描边的玻璃，白色对勾。最像苹果系统图标，小尺寸也认得出。</p>
+  </div>
+
+  <div class="card">
+    <h2>B · 三色清单</h2>
+    <div class="hero"><svg><use href="#icon-b"/></svg></div>
+    <div class="sizes">
+      <div class="strip light"><svg><use href="#icon-b"/></svg><svg><use href="#icon-b"/></svg><svg><use href="#icon-b"/></svg></div>
+      <div class="strip dark"><svg><use href="#icon-b"/></svg><svg><use href="#icon-b"/></svg><svg><use href="#icon-b"/></svg></div>
+    </div>
+    <p>暖色渐变底上一张磨砂玻璃卡片，三个红、蓝、紫小圆点对应紧急 / 待办 / 长期。最贴合这个软件，16 像素时细节会糊一些。</p>
+  </div>
+
+  <div class="card">
+    <h2>C · 液滴</h2>
+    <div class="hero"><svg><use href="#icon-c"/></svg></div>
+    <div class="sizes">
+      <div class="strip light"><svg><use href="#icon-c"/></svg><svg><use href="#icon-c"/></svg><svg><use href="#icon-c"/></svg></div>
+      <div class="strip dark"><svg><use href="#icon-c"/></svg><svg><use href="#icon-c"/></svg><svg><use href="#icon-c"/></svg></div>
+    </div>
+    <p>深色底透出三种分类颜色的光晕，中间一颗圆形液态玻璃水滴和对勾。最有氛围感，在深色任务栏上最显眼。</p>
+  </div>
+</div>
+</body>
+</html>

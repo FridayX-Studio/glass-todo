@@ -1,3 +1,5 @@
+<img src="assets/icon.png" width="96" alt="">
+
 # Glass Todo
 
 常驻 Windows 桌面的极简待办清单，液态玻璃外观，常驻内存约 4–10MB。
