@@ -10,19 +10,22 @@ slint = { version = "~1.19", default-features = false, features = [
     "std",
     "compat-1-2",
     "backend-winit",
-    "renderer-femtovg",
+    "renderer-software",
+    "software-renderer-systemfonts",
+    "software-renderer-path",
     "raw-window-handle-06",
     "unstable-winit-030",
 ] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "bmp", "webp"] }
 
 [target.'cfg(windows)'.dependencies]
-window-vibrancy = "0.8"
 raw-window-handle = "0.6"
-# same major as window-vibrancy uses, so only one copy is linked
 windows-sys = { version = "0.60", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
+    "Win32_System_Registry",
+    "Win32_UI_HiDpi",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
@@ -30,7 +33,7 @@ windows-sys = { version = "0.60", features = [
 slint-build = "~1.19"
 
 [profile.release]
-opt-level = "s"
+opt-level = 3
 lto = true
 codegen-units = 1
 panic = "abort"

@@ -5,14 +5,13 @@ export struct TodoItem {
 }
 
 export global Style {
+    // true when the wallpaper behind the window is dark, so text turns light
     in-out property <bool> dark: false;
-    // false when the system blur could not be applied: draw a more opaque panel instead
-    in-out property <bool> blur: true;
     out property <color> fg: dark ? #f5f5f7 : #1d1d1f;
-    out property <color> fg-dim: dark ? #f5f5f78c : #1d1d1f80;
-    out property <color> hover: dark ? #ffffff12 : #ffffff38;
-    out property <color> field: dark ? #ffffff12 : #ffffff47;
-    out property <color> edge: dark ? #ffffff26 : #ffffff99;
+    out property <color> fg-dim: dark ? #f5f5f799 : #1d1d1f85;
+    out property <color> hover: dark ? #ffffff14 : #ffffff40;
+    out property <color> field: dark ? #ffffff14 : #ffffff52;
+    out property <color> edge: dark ? #ffffff2e : #ffffffa0;
 }
 
 component Check inherits Rectangle {
@@ -146,12 +145,16 @@ export component App inherits Window {
     in property <[TodoItem]> urgent;
     in property <[TodoItem]> todo;
     in property <[TodoItem]> longterm;
+    in property <image> glass;
+    out property <length> content-height: body.preferred-height;
     property <int> cur-cat: 1;
 
     callback toggle(int, int);
     callback add(int, string);
     // logical height of the window, so Rust can re-anchor it to the corner
     callback resized(length);
+    callback drag-by(length, length);
+    callback drag-end();
 
     pure function cat-color(c: int) -> color {
         return c == 0 ? #ff5f57 : c == 1 ? #0a84ff : #bf5af2;
@@ -162,29 +165,32 @@ export component App inherits Window {
 
     title: "Glass Todo";
     no-frame: true;
-    background: transparent;
+    background: #808080;
     default-font-family: "Microsoft YaHei UI";
     width: 320px;
-    height: body.preferred-height;
+    height: root.content-height;
     changed height => { root.resized(self.height); }
 
-    // glass tint over the system blur
-    Rectangle {
-        border-radius: 8px;
-        background: Style.blur
-            ? (Style.dark ? @linear-gradient(160deg, #3a3a4466 0%, #1a1a2240 100%) : @linear-gradient(160deg, #ffffff4d 0%, #ffffff14 100%))
-            : (Style.dark ? @linear-gradient(160deg, #2c2c34f2 0%, #1c1c22f2 100%) : @linear-gradient(160deg, #f8f8fbf2 0%, #ececf2f2 100%));
-        border-width: 1px;
-        border-color: Style.edge;
+    // the liquid-glass panel, rendered in Rust from the wallpaper behind the window
+    Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.glass;
+        image-fit: fill;
     }
-    // soft highlight in the top-left corner
-    Rectangle {
-        x: -80px;
-        y: -170px;
-        width: 340px;
-        height: 340px;
-        opacity: Style.dark ? 0.25 : 1;
-        background: @radial-gradient(circle, #ffffff55 0%, #ffffff00 70%);
+
+    // dragging from any empty spot moves the window
+    TouchArea {
+        moved => {
+            if self.pressed {
+                root.drag-by(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y);
+            }
+        }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.up {
+                root.drag-end();
+            }
+        }
     }
 
     body := VerticalLayout {

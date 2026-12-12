@@ -1,15 +1,148 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod glass;
 mod platform;
 
-use std::rc::Rc;
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
+use std::time::Duration;
 
 use chrono::{Datelike, Local};
-use slint::{Model, ModelRc, VecModel};
+use slint::{ComponentHandle, Image, Model, ModelRc, PhysicalPosition, Timer, TimerMode, VecModel};
 
 slint::include_modules!();
 
 const WEEKDAYS: [&str; 7] = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+
+/// Logical width of the window; must match `width` in ui/app.slint.
+const WIDTH: f32 = 320.0;
+/// Logical gap kept between a snapped window and the screen edge / taskbar.
+const MARGIN: f32 = 12.0;
+/// Logical distance from an edge within which a released window snaps to it.
+const SNAP: f32 = 48.0;
+
+/// Where the window is. The bottom edge is the anchor, so the list grows upwards.
+struct Placement {
+    x: i32,
+    bottom: i32,
+    logical_height: f32,
+    scale: f32,
+}
+
+/// Owns the window position and the glass backdrop, and keeps the two in sync.
+struct Shell {
+    ui: slint::Weak<App>,
+    place: RefCell<Placement>,
+    backdrop: RefCell<glass::Backdrop>,
+    wallpaper_sig: RefCell<String>,
+    snap_anim: Timer,
+    wallpaper_watch: Timer,
+}
+
+impl Shell {
+    fn size(p: &Placement) -> (i32, i32) {
+        ((WIDTH * p.scale).round() as i32, (p.logical_height * p.scale).round().max(1.0) as i32)
+    }
+
+    /// Clamps the window to the work area, moves it, and redraws the glass for its new spot.
+    fn refresh(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let mut p = self.place.borrow_mut();
+        let (w, h) = Self::size(&p);
+        let wa = platform::work_area();
+        p.x = p.x.clamp(wa.left, (wa.right - w).max(wa.left));
+        p.bottom = p.bottom.clamp((wa.top + h).min(wa.bottom), wa.bottom);
+        let y = p.bottom - h;
+        ui.window().set_position(PhysicalPosition::new(p.x, y));
+        let (pixels, dark) = self.backdrop.borrow().render(p.x, y, w as u32, h as u32, p.scale);
+        ui.set_glass(Image::from_rgb8(pixels));
+        ui.global::<Style>().set_dark(dark);
+    }
+
+    fn drag_by(&self, dx: f32, dy: f32) {
+        self.snap_anim.stop();
+        {
+            let mut p = self.place.borrow_mut();
+            p.x += (dx * p.scale).round() as i32;
+            p.bottom += (dy * p.scale).round() as i32;
+        }
+        self.refresh();
+    }
+
+    /// On release: glide to the right / bottom edge if close to it, then remember the spot.
+    fn drag_end(self: &Rc<Self>) {
+        let (from, to) = {
+            let p = self.place.borrow();
+            let (w, _) = Self::size(&p);
+            let wa = platform::work_area();
+            let snap = (SNAP * p.scale) as i32;
+            let margin = (MARGIN * p.scale).round() as i32;
+            let mut to = (p.x, p.bottom);
+            if wa.right - (p.x + w) < snap {
+                to.0 = wa.right - w - margin;
+            }
+            if wa.bottom - p.bottom < snap {
+                to.1 = wa.bottom - margin;
+            }
+            ((p.x, p.bottom), to)
+        };
+        save_position(to);
+        if from == to {
+            return;
+        }
+
+        const STEPS: u32 = 10;
+        let step = Cell::new(0u32);
+        let me: Weak<Shell> = Rc::downgrade(self);
+        self.snap_anim.start(TimerMode::Repeated, Duration::from_millis(14), move || {
+            let Some(me) = me.upgrade() else { return };
+            let n = step.get() + 1;
+            step.set(n);
+            let t = n as f32 / STEPS as f32;
+            let ease = 1.0 - (1.0 - t).powi(3);
+            {
+                let mut p = me.place.borrow_mut();
+                p.x = from.0 + ((to.0 - from.0) as f32 * ease).round() as i32;
+                p.bottom = from.1 + ((to.1 - from.1) as f32 * ease).round() as i32;
+            }
+            me.refresh();
+            if n >= STEPS {
+                me.snap_anim.stop();
+            }
+        });
+    }
+
+    /// Reloads the backdrop when the wallpaper or screen changes.
+    fn check_wallpaper(&self) {
+        let sig = platform::wallpaper_signature();
+        if *self.wallpaper_sig.borrow() == sig {
+            return;
+        }
+        *self.wallpaper_sig.borrow_mut() = sig;
+        let (sw, sh) = platform::screen_size();
+        *self.backdrop.borrow_mut() = glass::Backdrop::load(&platform::wallpaper(), sw, sh);
+        self.refresh();
+    }
+}
+
+fn position_file() -> Option<std::path::PathBuf> {
+    platform::config_dir().map(|d| d.join("window.txt"))
+}
+
+fn load_position() -> Option<(i32, i32)> {
+    let text = std::fs::read_to_string(position_file()?).ok()?;
+    let mut it = text.split_whitespace().filter_map(|v| v.parse().ok());
+    Some((it.next()?, it.next()?))
+}
+
+fn save_position((x, bottom): (i32, i32)) {
+    if let Some(file) = position_file() {
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(file, format!("{x} {bottom}"));
+    }
+}
 
 fn item(text: &str, done: bool, sub: bool) -> TodoItem {
     TodoItem { text: text.into(), done, sub }
@@ -53,16 +186,55 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         }
     });
+
+    // Window placement and glass.
+    let scale = platform::system_scale();
+    let wa = platform::work_area();
+    let margin = (MARGIN * scale).round() as i32;
+    let (x, bottom) = load_position()
+        .unwrap_or((wa.right - (WIDTH * scale).round() as i32 - margin, wa.bottom - margin));
+    let (sw, sh) = platform::screen_size();
+    let shell = Rc::new(Shell {
+        ui: ui.as_weak(),
+        place: RefCell::new(Placement { x, bottom, logical_height: ui.get_content_height(), scale }),
+        backdrop: RefCell::new(glass::Backdrop::load(&platform::wallpaper(), sw, sh)),
+        wallpaper_sig: RefCell::new(platform::wallpaper_signature()),
+        snap_anim: Timer::default(),
+        wallpaper_watch: Timer::default(),
+    });
+    shell.refresh();
+
     ui.on_resized({
-        let weak = ui.as_weak();
+        let shell = shell.clone();
         move |height| {
-            if let Some(ui) = weak.upgrade() {
-                platform::place(&ui, height);
-            }
+            shell.place.borrow_mut().logical_height = height;
+            shell.refresh();
+        }
+    });
+    ui.on_drag_by({
+        let shell = shell.clone();
+        move |dx, dy| shell.drag_by(dx, dy)
+    });
+    ui.on_drag_end({
+        let shell = shell.clone();
+        move || shell.drag_end()
+    });
+
+    let weak_shell = Rc::downgrade(&shell);
+    shell.wallpaper_watch.start(TimerMode::Repeated, Duration::from_secs(3), move || {
+        if let Some(shell) = weak_shell.upgrade() {
+            shell.check_wallpaper();
         }
     });
 
-    platform::setup(&ui);
+    platform::setup(&ui, {
+        let shell = shell.clone();
+        move |scale| {
+            shell.place.borrow_mut().scale = scale;
+            shell.refresh();
+        }
+    });
+
     ui.run()
 }
 
