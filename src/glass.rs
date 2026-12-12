@@ -24,10 +24,9 @@ const RADIUS: f32 = 24.0;
 const BEZEL: f32 = 18.0; // width of the bent rim; must stay <= RADIUS
 const DISPLACE: f32 = 16.0; // how far the rim pulls the background
 const DISPERSION: [f32; 3] = [0.92, 1.0, 1.08]; // per-channel bend, gives a faint colour fringe
-/// Blur radius (logical px) of the frosted centre, and how much of it shows (0 = fully clear).
-/// The rim always stays clear and lens-bent; frosting the centre keeps the text readable.
+/// Blur radius (logical px) of the frosted centre. How much of it shows comes from the
+/// "clarity" setting. The rim always stays clear and lens-bent.
 const FROST_RADIUS: f32 = 7.0;
-const FROST: f32 = 0.85;
 /// Extra margin captured around the window, so the bent rim has something to sample.
 pub const FINE_MARGIN: f32 = 32.0;
 
@@ -195,8 +194,10 @@ impl Backdrop {
     }
 
     /// Renders the glass panel for a window at (x, y) of size w×h, all in physical pixels.
+    /// `clarity` is 0 (frosted) to 1 (fully clear).
     /// Also returns whether the backdrop is dark (so the text should be light).
-    pub fn render(&self, x: i32, y: i32, w: u32, h: u32, scale: f32) -> (SharedPixelBuffer<Rgb8Pixel>, bool) {
+    pub fn render(&self, x: i32, y: i32, w: u32, h: u32, scale: f32, clarity: f32) -> (SharedPixelBuffer<Rgb8Pixel>, bool) {
+        let frost = (1.0 - clarity).clamp(0.0, 1.0);
         let dark = self.mean_luma(x, y, w, h) < 140.0;
         let mut buffer = SharedPixelBuffer::<Rgb8Pixel>::new(w, h);
         let out = buffer.make_mut_slice();
@@ -217,7 +218,7 @@ impl Backdrop {
                 frosted.push([c[0] as u8, c[1] as u8, c[2] as u8]);
             }
         }
-        let blur_radius = (FROST_RADIUS * scale).round() as usize;
+        let blur_radius = if frost > 0.0 { (FROST_RADIUS * scale).round() as usize } else { 0 };
         for _ in 0..3 {
             box_blur(&mut frosted, w as usize, h as usize, blur_radius);
         }
@@ -275,7 +276,7 @@ impl Backdrop {
 
                 // frosted centre: fades in past the rim
                 let f = ((d - frost_from) / (frost_to - frost_from)).clamp(0.0, 1.0);
-                let f = f * f * (3.0 - 2.0 * f) * FROST;
+                let f = f * f * (3.0 - 2.0 * f) * frost;
                 if f > 0.0 {
                     let b = frosted[idx];
                     for ch in 0..3 {
@@ -290,7 +291,7 @@ impl Backdrop {
                 }
                 // very light tint so text stays readable
                 for v in c.iter_mut() {
-                    *v = if dark { *v * 0.70 } else { *v * 0.80 + 255.0 * 0.20 };
+                    *v = if dark { *v * (0.88 - 0.21 * frost) } else { *v * (0.92 - 0.14 * frost) + 255.0 * (0.08 + 0.14 * frost) };
                 }
                 // soft sheen fading down from the top, and a brighter bent rim
                 let sheen = 0.07 * (1.0 - py / h as f32).powi(2) + 0.12 * k;

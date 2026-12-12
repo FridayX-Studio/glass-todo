@@ -4,15 +4,39 @@ export struct TodoItem {
     sub: bool,
 }
 
+// one line in the history list: either a day heading or an item split around the match
+export struct HistoryRow {
+    heading: bool,
+    before: string,
+    hit: string,
+    after: string,
+    category: int,
+    time: string,
+    sub: bool,
+}
+
 export global Style {
-    // true when the wallpaper behind the window is dark, so text turns light
+    // true when what is behind the window is dark, so text turns light
     in-out property <bool> dark: false;
     out property <color> fg: dark ? #f5f5f7 : #1d1d1f;
     out property <color> fg-dim: dark ? #f5f5f7b8 : #1d1d1fa0;
     out property <color> hover: dark ? #ffffff14 : #ffffff40;
     out property <color> field: dark ? #ffffff14 : #ffffff52;
     out property <color> edge: dark ? #ffffff2e : #ffffffa0;
+    out property <color> panel: dark ? #26262cf2 : #f7f7faf2;
+    out property <color> divider: dark ? #ffffff1a : #0000000f;
 }
+
+export global Cats {
+    pure public function color(c: int) -> color {
+        return c == 0 ? #ff5f57 : c == 1 ? #0a84ff : #bf5af2;
+    }
+    pure public function name(c: int) -> string {
+        return c == 0 ? "紧急" : c == 1 ? "待办" : "长期";
+    }
+}
+
+// ---------- small building blocks ----------
 
 component Check inherits Rectangle {
     in property <bool> checked;
@@ -37,19 +61,248 @@ component Check inherits Rectangle {
     }
 }
 
+// a line icon drawn in a 16×16 box
+component Icon inherits Path {
+    in property <color> tint: Style.fg;
+    width: 16px;
+    height: 16px;
+    viewbox-width: 16;
+    viewbox-height: 16;
+    stroke: root.tint;
+    stroke-width: 1.6px;
+    fill: transparent;
+}
+
+component IconButton inherits Rectangle {
+    in property <string> icon;
+    in property <color> tint: Style.fg-dim;
+    callback clicked();
+    width: 28px;
+    height: 28px;
+    border-radius: 14px;
+    background: ta.has-hover ? Style.hover : transparent;
+    Icon {
+        commands: root.icon;
+        tint: ta.has-hover ? Style.fg : root.tint;
+    }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// three dots: opens settings
+component MoreButton inherits Rectangle {
+    callback clicked();
+    width: 28px;
+    height: 28px;
+    border-radius: 14px;
+    background: ta.has-hover ? Style.hover : transparent;
+    HorizontalLayout {
+        alignment: center;
+        spacing: 3px;
+        for i in 3: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 4px;
+                height: 4px;
+                border-radius: 2px;
+                background: ta.has-hover ? Style.fg : Style.fg-dim;
+            }
+        }
+    }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+component Switch inherits Rectangle {
+    in property <bool> on;
+    callback toggled();
+    width: 40px;
+    height: 24px;
+    border-radius: 12px;
+    background: root.on ? #34c759 : (Style.dark ? #ffffff2e : #78788052);
+    animate background { duration: 150ms; }
+    Rectangle {
+        x: root.on ? parent.width - 22px : 2px;
+        y: 2px;
+        width: 20px;
+        height: 20px;
+        border-radius: 10px;
+        background: white;
+        animate x { duration: 150ms; easing: ease-out; }
+    }
+    TouchArea {
+        clicked => { root.toggled(); }
+    }
+}
+
+// 0–100
+component GlassSlider inherits Rectangle {
+    in property <float> value;
+    callback changed(float);
+    height: 24px;
+
+    function set-from(x: length) {
+        root.changed(max(0, min(100, round((x - 10px) / (root.width - 20px) * 100))));
+    }
+
+    Rectangle {
+        y: (parent.height - 4px) / 2;
+        height: 4px;
+        border-radius: 2px;
+        background: Style.dark ? #ffffff2e : #0000001f;
+    }
+    Rectangle {
+        x: 0;
+        y: (parent.height - 4px) / 2;
+        width: parent.width * root.value / 100;
+        height: 4px;
+        border-radius: 2px;
+        background: #0a84ff;
+    }
+    Rectangle {
+        x: (parent.width - 20px) * root.value / 100;
+        y: 2px;
+        width: 20px;
+        height: 20px;
+        border-radius: 10px;
+        background: white;
+        border-width: 0.5px;
+        border-color: #00000026;
+    }
+    TouchArea {
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down {
+                root.set-from(self.mouse-x);
+            }
+        }
+        moved => {
+            if self.pressed {
+                root.set-from(self.mouse-x);
+            }
+        }
+    }
+}
+
+component Chip inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    height: 26px;
+    width: label.preferred-width + 20px;
+    border-radius: 13px;
+    background: ta.has-hover ? (Style.dark ? #ffffff2e : #ffffffa6) : (Style.dark ? #ffffff1f : #ffffff73);
+    label := Text {
+        text: root.text;
+        color: Style.fg;
+        font-size: 12.5px;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+    }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+component SettingRow inherits HorizontalLayout {
+    in property <string> label;
+    padding-left: 12px;
+    padding-right: 10px;
+    height: 44px;
+    spacing: 8px;
+    Text {
+        horizontal-stretch: 0;
+        text: root.label;
+        color: Style.fg;
+        font-size: 14px;
+        vertical-alignment: center;
+    }
+    Rectangle { horizontal-stretch: 1; }
+    @children
+}
+
+component PageHeader inherits HorizontalLayout {
+    in property <string> title;
+    callback back();
+    padding-right: 6px;
+    padding-bottom: 4px;
+    spacing: 4px;
+    IconButton {
+        icon: "M 10 3 L 5 8 L 10 13";
+        tint: Style.fg;
+        clicked => { root.back(); }
+    }
+    Text {
+        text: root.title;
+        color: Style.fg;
+        font-size: 18px;
+        font-weight: 700;
+        vertical-alignment: center;
+    }
+    @children
+}
+
+// ---------- todo list ----------
+
 component ItemRow inherits Rectangle {
     in property <TodoItem> item;
     in property <color> accent;
+    in property <bool> editing;
     callback toggled();
+    callback remove();
+    callback commit(string);
+    callback start-edit();
+    callback context(length, length, bool);
+    // absolute y of the pointer while reordering
+    callback drag-move(length);
+    callback drag-end(length);
 
     height: 34px;
     border-radius: 10px;
-    background: ta.has-hover ? Style.hover : transparent;
+    background: (ta.has-hover || root.editing) && !ta.dragging ? Style.hover : transparent;
+    opacity: ta.dragging ? 0.5 : 1;
     animate background { duration: 150ms; }
+
+    ta := TouchArea {
+        property <bool> dragging: false;
+        property <bool> dragged: false;
+        mouse-cursor: self.dragging ? MouseCursor.grabbing : MouseCursor.default;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                self.dragged = false;
+            }
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.right {
+                root.context(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, root.item.sub);
+            }
+            if e.kind == PointerEventKind.up && e.button == PointerEventButton.left && self.dragging {
+                self.dragging = false;
+                root.drag-end(self.absolute-position.y + self.mouse-y);
+            }
+        }
+        moved => {
+            if self.pressed {
+                if !self.dragging && abs(self.mouse-y - self.pressed-y) > 6px {
+                    self.dragging = true;
+                    self.dragged = true;
+                }
+                if self.dragging {
+                    root.drag-move(self.absolute-position.y + self.mouse-y);
+                }
+            }
+        }
+        clicked => {
+            if !self.dragged && !root.editing {
+                root.toggled();
+            }
+        }
+        double-clicked => {
+            root.start-edit();
+        }
+    }
 
     HorizontalLayout {
         padding-left: root.item.sub ? 36px : 8px;
-        padding-right: 8px;
+        padding-right: 4px;
         spacing: 10px;
 
         VerticalLayout {
@@ -62,39 +315,73 @@ component ItemRow inherits Rectangle {
 
         Rectangle {
             horizontal-stretch: 1;
-            label := Text {
-                x: 0;
-                width: min(self.preferred-width, parent.width);
+            if !root.editing: Rectangle {
+                label := Text {
+                    x: 0;
+                    width: min(self.preferred-width, parent.width);
+                    height: parent.height;
+                    text: root.item.text;
+                    color: Style.fg;
+                    opacity: root.item.done ? 0.45 : 1;
+                    font-size: root.item.sub ? 14px : 15px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                // strikethrough
+                Rectangle {
+                    x: 0;
+                    y: parent.height / 2;
+                    width: label.width;
+                    height: 1px;
+                    background: Style.fg;
+                    opacity: root.item.done ? 0.45 : 0;
+                }
+            }
+            if root.editing: TextInput {
+                width: parent.width;
                 height: parent.height;
                 text: root.item.text;
-                color: Style.fg;
-                opacity: root.item.done ? 0.45 : 1;
-                font-size: root.item.sub ? 14px : 15px;
+                single-line: true;
                 vertical-alignment: center;
-                overflow: elide;
-            }
-            // strikethrough
-            Rectangle {
-                x: 0;
-                y: parent.height / 2;
-                width: label.width;
-                height: 1px;
-                background: Style.fg;
-                opacity: root.item.done ? 0.45 : 0;
+                font-size: root.item.sub ? 14px : 15px;
+                color: Style.fg;
+                init => {
+                    self.focus();
+                    self.select-all();
+                }
+                accepted => { root.commit(self.text); }
+                changed has-focus => {
+                    if !self.has-focus {
+                        root.commit(self.text);
+                    }
+                }
             }
         }
-    }
 
-    ta := TouchArea {
-        clicked => { root.toggled(); }
+        // delete button, shown on hover
+        if ta.has-hover && !root.editing && !ta.dragging: VerticalLayout {
+            alignment: center;
+            IconButton {
+                width: 24px;
+                height: 24px;
+                icon: "M 4.5 4.5 L 11.5 11.5 M 11.5 4.5 L 4.5 11.5";
+                clicked => { root.remove(); }
+            }
+        }
     }
 }
 
 component Group inherits VerticalLayout {
-    in property <string> name;
-    in property <color> accent;
+    in property <int> category;
     in property <[TodoItem]> items;
+    in property <int> edit-index: -1;
     callback toggled(int);
+    callback remove(int);
+    callback commit(int, string);
+    callback start-edit(int);
+    callback context(int, length, length, bool);
+    callback drag-move(int, length);
+    callback drag-end(int, length);
 
     Rectangle {
         height: 32px;
@@ -110,13 +397,13 @@ component Group inherits VerticalLayout {
                     width: 8px;
                     height: 8px;
                     border-radius: 4px;
-                    background: root.accent;
+                    background: Cats.color(root.category);
                 }
             }
             Text {
                 horizontal-stretch: 0;
-                text: root.name;
-                color: root.accent;
+                text: Cats.name(root.category);
+                color: Cats.color(root.category);
                 font-size: 13px;
                 font-weight: 700;
                 vertical-alignment: center;
@@ -134,8 +421,49 @@ component Group inherits VerticalLayout {
 
     for it[i] in root.items: ItemRow {
         item: it;
-        accent: root.accent;
+        accent: Cats.color(root.category);
+        editing: i == root.edit-index;
         toggled => { root.toggled(i); }
+        remove => { root.remove(i); }
+        commit(text) => { root.commit(i, text); }
+        start-edit => { root.start-edit(i); }
+        context(x, y, sub) => { root.context(i, x, y, sub); }
+        drag-move(y) => { root.drag-move(i, y); }
+        drag-end(y) => { root.drag-end(i, y); }
+    }
+}
+
+component MenuEntry inherits Rectangle {
+    in property <string> text;
+    in property <color> tint: Style.fg;
+    in property <bool> show-dot: false;
+    in property <color> dot: transparent;
+    callback clicked();
+    height: 32px;
+    border-radius: 8px;
+    background: ta.has-hover ? Style.hover : transparent;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+        if root.show-dot: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: root.dot;
+            }
+        }
+        Text {
+            text: root.text;
+            color: root.tint;
+            font-size: 13.5px;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
     }
 }
 
@@ -161,30 +489,94 @@ component Edge inherits TouchArea {
     }
 }
 
+// ---------- window ----------
+
 export component App inherits Window {
+    // header
     in property <string> date-text;
     in property <string> weekday-text;
+    // lists
     in property <[TodoItem]> urgent;
     in property <[TodoItem]> todo;
     in property <[TodoItem]> longterm;
+    // glass and size
     in property <image> glass;
     in property <length> win-width: 320px;
     in property <length> win-height: 440px;
+    // settings
+    in property <bool> autostart;
+    in property <float> clarity: 15;
+    in property <string> hotkey-text;
+    in property <string> data-dir;
+    // history
+    in property <[HistoryRow]> history-rows;
+    in property <int> history-count;
+    in-out property <string> history-query;
+    in-out property <int> history-range: 0;
+    in-out property <string> history-from;
+    in-out property <string> history-to;
+    // toast with optional undo
+    in property <string> toast-text;
+    in property <bool> toast-undo;
+    // reorder indicator, in list content coordinates; negative hides it
+    in property <length> drop-y: -1px;
+    // which row is being edited
+    in-out property <int> edit-category: -1;
+    in-out property <int> edit-index: -1;
+
+    // 0 list, 1 settings, 2 history
+    in-out property <int> page: 0;
     property <int> cur-cat: 1;
+    property <bool> menu-open: false;
+    property <int> menu-category;
+    property <int> menu-index;
+    property <bool> menu-sub;
+    property <length> menu-x;
+    property <length> menu-y;
 
     callback toggle(int, int);
     callback add(int, string);
+    callback remove(int, int);
+    callback rename(int, int, string);
+    callback indent(int, int);
+    callback move-to(int, int, int);
+    callback undo();
+    // y is in list content coordinates
+    callback reorder-move(int, int, length);
+    callback reorder-end(int, int, length);
+    callback lower();
+
+    callback set-autostart(bool);
+    callback set-clarity(float);
+    callback cycle-hotkey();
+    callback change-data-dir();
+    callback open-data-dir();
+    callback quit();
+    callback search-history();
+
     callback drag-start();
     callback drag-by(length, length);
+    callback drag-end();
     // which edges (see Edge) and by how much, in logical pixels
     callback resize-by(int, length, length);
-    callback drag-end();
 
-    pure function cat-color(c: int) -> color {
-        return c == 0 ? #ff5f57 : c == 1 ? #0a84ff : #bf5af2;
+    public function focus-input() {
+        root.page = 0;
+        root.menu-open = false;
+        input.focus();
     }
-    pure function cat-name(c: int) -> string {
-        return c == 0 ? "紧急" : c == 1 ? "待办" : "长期";
+
+    function list-y(absolute-y: length) -> length {
+        return absolute-y - list.absolute-position.y - list.viewport-y;
+    }
+
+    function open-menu(c: int, i: int, x: length, y: length, sub: bool) {
+        root.menu-category = c;
+        root.menu-index = i;
+        root.menu-sub = sub;
+        root.menu-x = min(x, root.width - 172px);
+        root.menu-y = min(y, root.height - 236px);
+        root.menu-open = true;
     }
 
     title: "Glass Todo";
@@ -194,7 +586,7 @@ export component App inherits Window {
     width: root.win-width;
     height: root.win-height;
 
-    // the liquid-glass panel, rendered in Rust from the wallpaper behind the window
+    // the liquid-glass panel, rendered in Rust from what is behind the window
     Image {
         width: parent.width;
         height: parent.height;
@@ -202,151 +594,693 @@ export component App inherits Window {
         image-fit: fill;
     }
 
-    // dragging from any empty spot moves the window
-    TouchArea {
-        moved => {
-            if self.pressed {
-                root.drag-by(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y);
+    keys := FocusScope {
+        width: parent.width;
+        height: parent.height;
+        key-pressed(e) => {
+            if e.text == Key.Escape {
+                if root.menu-open {
+                    root.menu-open = false;
+                } else if root.edit-index >= 0 {
+                    root.edit-index = -1;
+                    root.edit-category = -1;
+                } else if root.page != 0 {
+                    root.page = 0;
+                } else {
+                    root.lower();
+                }
+                return accept;
             }
-        }
-        pointer-event(event) => {
-            if event.kind == PointerEventKind.down {
-                root.drag-start();
+            if e.modifiers.control && (e.text == "z" || e.text == "Z") {
+                root.undo();
+                return accept;
             }
-            if event.kind == PointerEventKind.up {
-                root.drag-end();
-            }
-        }
-    }
-
-    VerticalLayout {
-        padding-left: 14px;
-        padding-right: 14px;
-        padding-top: 16px;
-        padding-bottom: 12px;
-
-        HorizontalLayout {
-            padding-left: 6px;
-            padding-right: 6px;
-            padding-bottom: 6px;
-            spacing: 6px;
-            Text {
-                horizontal-stretch: 0;
-                text: root.date-text;
-                font-size: 26px;
-                font-weight: 700;
-                color: Style.fg;
-                vertical-alignment: bottom;
-            }
-            Text {
-                horizontal-stretch: 0;
-                text: root.weekday-text;
-                font-size: 14px;
-                color: Style.fg-dim;
-                vertical-alignment: bottom;
-            }
-            Rectangle { horizontal-stretch: 1; }
+            return reject;
         }
 
-        // the list scrolls with the mouse wheel when it is taller than the window
-        list := Flickable {
-            vertical-stretch: 1;
-            interactive: false;
-            viewport-width: list.width;
-            viewport-height: groups.preferred-height;
-
-            groups := VerticalLayout {
-                width: list.width;
-        Group {
-            name: "紧急";
-            accent: root.cat-color(0);
-            items: root.urgent;
-            toggled(i) => { root.toggle(0, i); }
-        }
-        Group {
-            name: "待办";
-            accent: root.cat-color(1);
-            items: root.todo;
-            toggled(i) => { root.toggle(1, i); }
-        }
-        Group {
-            name: "长期";
-            accent: root.cat-color(2);
-            items: root.longterm;
-            toggled(i) => { root.toggle(2, i); }
-        }
+        // dragging from any empty spot moves the window
+        TouchArea {
+            moved => {
+                if self.pressed {
+                    root.drag-by(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y);
+                }
+            }
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down {
+                    keys.focus();
+                    root.drag-start();
+                }
+                if event.kind == PointerEventKind.up {
+                    root.drag-end();
+                }
             }
         }
 
-        Rectangle { height: 10px; }
-
-        Rectangle {
-            height: 38px;
-            border-radius: 12px;
-            background: Style.field;
-            border-width: 1px;
-            border-color: Style.edge;
+        // ---------- page 0: the list ----------
+        VerticalLayout {
+            visible: root.page == 0;
+            width: parent.width;
+            height: parent.height;
+            padding-left: 14px;
+            padding-right: 14px;
+            padding-top: 16px;
+            padding-bottom: 12px;
 
             HorizontalLayout {
-                padding-left: 12px;
-                padding-right: 8px;
-                spacing: 8px;
-
-                Rectangle {
-                    horizontal-stretch: 1;
-                    Text {
-                        x: 0;
-                        height: parent.height;
-                        visible: input.text == "";
-                        text: "添加待办…";
-                        color: Style.fg-dim;
-                        font-size: 14px;
-                        vertical-alignment: center;
-                    }
-                    input := TextInput {
-                        width: parent.width;
-                        height: parent.height;
-                        single-line: true;
-                        vertical-alignment: center;
-                        font-size: 14px;
-                        color: Style.fg;
-                        accepted => {
-                            root.add(root.cur-cat, self.text);
-                            self.text = "";
+                padding-left: 6px;
+                padding-bottom: 6px;
+                spacing: 6px;
+                Text {
+                    horizontal-stretch: 0;
+                    text: root.date-text;
+                    font-size: 26px;
+                    font-weight: 700;
+                    color: Style.fg;
+                    vertical-alignment: bottom;
+                }
+                Text {
+                    horizontal-stretch: 0;
+                    text: root.weekday-text;
+                    font-size: 14px;
+                    color: Style.fg-dim;
+                    vertical-alignment: bottom;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                VerticalLayout {
+                    alignment: start;
+                    MoreButton {
+                        clicked => {
+                            root.menu-open = false;
+                            root.page = 1;
                         }
                     }
                 }
+            }
 
-                VerticalLayout {
-                    alignment: center;
+            // the list scrolls with the mouse wheel when it is taller than the window
+            list := Flickable {
+                vertical-stretch: 1;
+                interactive: false;
+                viewport-width: list.width;
+                viewport-height: groups.preferred-height;
+
+                groups := VerticalLayout {
+                    width: list.width;
+                    for cat in 3: Group {
+                        category: cat;
+                        items: cat == 0 ? root.urgent : cat == 1 ? root.todo : root.longterm;
+                        edit-index: root.edit-category == cat ? root.edit-index : -1;
+                        toggled(i) => { root.toggle(cat, i); }
+                        remove(i) => { root.remove(cat, i); }
+                        commit(i, text) => {
+                            if root.edit-category == cat && root.edit-index == i {
+                                root.edit-category = -1;
+                                root.edit-index = -1;
+                                root.rename(cat, i, text);
+                            }
+                        }
+                        start-edit(i) => {
+                            root.edit-category = cat;
+                            root.edit-index = i;
+                        }
+                        context(i, x, y, sub) => { root.open-menu(cat, i, x, y, sub); }
+                        drag-move(i, y) => { root.reorder-move(cat, i, root.list-y(y)); }
+                        drag-end(i, y) => { root.reorder-end(cat, i, root.list-y(y)); }
+                    }
+                }
+
+                // where a dragged item will land
+                if root.drop-y >= 0px: Rectangle {
+                    x: 6px;
+                    y: root.drop-y - 1px;
+                    width: list.width - 12px;
+                    height: 2px;
+                    border-radius: 1px;
+                    background: #0a84ff;
+                }
+            }
+
+            Rectangle { height: 10px; }
+
+            Rectangle {
+                height: 38px;
+                border-radius: 12px;
+                background: Style.field;
+                border-width: 1px;
+                border-color: Style.edge;
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 8px;
+                    spacing: 8px;
+
                     Rectangle {
-                        height: 22px;
-                        width: chip-row.preferred-width;
-                        border-radius: 11px;
-                        background: Style.dark ? #ffffff1f : #ffffff73;
-                        chip-row := HorizontalLayout {
-                            padding-left: 9px;
-                            padding-right: 9px;
-                            spacing: 5px;
+                        horizontal-stretch: 1;
+                        Text {
+                            x: 0;
+                            height: parent.height;
+                            visible: input.text == "";
+                            text: "添加待办…";
+                            color: Style.fg-dim;
+                            font-size: 14px;
+                            vertical-alignment: center;
+                        }
+                        input := TextInput {
+                            width: parent.width;
+                            height: parent.height;
+                            single-line: true;
+                            vertical-alignment: center;
+                            font-size: 14px;
+                            color: Style.fg;
+                            accepted => {
+                                root.add(root.cur-cat, self.text);
+                                self.text = "";
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 22px;
+                            width: chip-row.preferred-width;
+                            border-radius: 11px;
+                            background: Style.dark ? #ffffff1f : #ffffff73;
+                            chip-row := HorizontalLayout {
+                                padding-left: 9px;
+                                padding-right: 9px;
+                                spacing: 5px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 6px;
+                                        height: 6px;
+                                        border-radius: 3px;
+                                        background: Cats.color(root.cur-cat);
+                                    }
+                                }
+                                Text {
+                                    text: Cats.name(root.cur-cat);
+                                    font-size: 12px;
+                                    color: Style.fg;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            TouchArea {
+                                clicked => { root.cur-cat = root.cur-cat == 2 ? 0 : root.cur-cat + 1; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---------- page 1: settings ----------
+        VerticalLayout {
+            visible: root.page == 1;
+            width: parent.width;
+            height: parent.height;
+            padding-left: 14px;
+            padding-right: 14px;
+            padding-top: 14px;
+            padding-bottom: 14px;
+            spacing: 10px;
+
+            PageHeader {
+                title: "设置";
+                back => { root.page = 0; }
+            }
+
+            settings-flick := Flickable {
+                vertical-stretch: 1;
+                interactive: false;
+                viewport-width: settings-flick.width;
+                viewport-height: settings-col.preferred-height;
+                settings-col := VerticalLayout {
+                    width: settings-flick.width;
+                    spacing: 10px;
+
+                    Rectangle {
+                        height: card1.preferred-height;
+                        border-radius: 14px;
+                        background: Style.dark ? #ffffff10 : #ffffff47;
+                        border-width: 1px;
+                        border-color: Style.dark ? #ffffff14 : #ffffff80;
+                        card1 := VerticalLayout {
+                            SettingRow {
+                                label: "开机自启";
+                                VerticalLayout {
+                                    alignment: center;
+                                    Switch {
+                                        on: root.autostart;
+                                        toggled => { root.set-autostart(!root.autostart); }
+                                    }
+                                }
+                            }
+                            Rectangle { height: 1px; background: Style.divider; }
                             VerticalLayout {
-                                alignment: center;
-                                Rectangle {
-                                    width: 6px;
-                                    height: 6px;
-                                    border-radius: 3px;
-                                    background: root.cat-color(root.cur-cat);
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                padding-top: 10px;
+                                padding-bottom: 8px;
+                                spacing: 6px;
+                                HorizontalLayout {
+                                    Text {
+                                        text: "通透度";
+                                        color: Style.fg;
+                                        font-size: 14px;
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    Text {
+                                        text: round(root.clarity) + "%";
+                                        color: Style.fg-dim;
+                                        font-size: 13px;
+                                    }
+                                }
+                                GlassSlider {
+                                    value: root.clarity;
+                                    changed(v) => { root.set-clarity(v); }
+                                }
+                                HorizontalLayout {
+                                    Text { text: "磨砂"; color: Style.fg-dim; font-size: 11.5px; }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    Text { text: "通透"; color: Style.fg-dim; font-size: 11.5px; }
+                                }
+                            }
+                            Rectangle { height: 1px; background: Style.divider; }
+                            SettingRow {
+                                label: "唤出快捷键";
+                                VerticalLayout {
+                                    alignment: center;
+                                    Chip {
+                                        text: root.hotkey-text;
+                                        clicked => { root.cycle-hotkey(); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        height: card2.preferred-height;
+                        border-radius: 14px;
+                        background: Style.dark ? #ffffff10 : #ffffff47;
+                        border-width: 1px;
+                        border-color: Style.dark ? #ffffff14 : #ffffff80;
+                        card2 := VerticalLayout {
+                            VerticalLayout {
+                                padding-left: 12px;
+                                padding-right: 10px;
+                                padding-top: 10px;
+                                padding-bottom: 10px;
+                                spacing: 8px;
+                                Text {
+                                    text: "数据目录";
+                                    color: Style.fg;
+                                    font-size: 14px;
+                                }
+                                Text {
+                                    text: root.data-dir;
+                                    color: Style.fg-dim;
+                                    font-size: 12px;
+                                    wrap: char-wrap;
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    Chip {
+                                        text: "打开";
+                                        clicked => { root.open-data-dir(); }
+                                    }
+                                    Chip {
+                                        text: "更改…";
+                                        clicked => { root.change-data-dir(); }
+                                    }
+                                }
+                            }
+                            Rectangle { height: 1px; background: Style.divider; }
+                            Rectangle {
+                                height: 44px;
+                                background: hist-ta.has-hover ? Style.hover : transparent;
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 10px;
+                                    Text {
+                                        text: "历史记录";
+                                        color: Style.fg;
+                                        font-size: 14px;
+                                        vertical-alignment: center;
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Icon {
+                                            commands: "M 6 3 L 11 8 L 6 13";
+                                            tint: Style.fg-dim;
+                                        }
+                                    }
+                                }
+                                hist-ta := TouchArea {
+                                    clicked => {
+                                        root.page = 2;
+                                        root.search-history();
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 44px;
+                        border-radius: 14px;
+                        background: quit-ta.has-hover ? (Style.dark ? #ff5f5729 : #ff5f571f) : (Style.dark ? #ffffff10 : #ffffff47);
+                        border-width: 1px;
+                        border-color: Style.dark ? #ffffff14 : #ffffff80;
+                        Text {
+                            text: "退出 Glass Todo";
+                            color: #ff453a;
+                            font-size: 14px;
+                            vertical-alignment: center;
+                            horizontal-alignment: center;
+                        }
+                        quit-ta := TouchArea {
+                            clicked => { root.quit(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---------- page 2: history ----------
+        VerticalLayout {
+            visible: root.page == 2;
+            width: parent.width;
+            height: parent.height;
+            padding-left: 14px;
+            padding-right: 14px;
+            padding-top: 14px;
+            padding-bottom: 12px;
+            spacing: 8px;
+
+            PageHeader {
+                title: "历史记录";
+                back => { root.page = 1; }
+                Rectangle { horizontal-stretch: 1; }
+                Text {
+                    text: root.history-count + " 条";
+                    color: Style.fg-dim;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+            }
+
+            Rectangle {
+                height: 36px;
+                border-radius: 12px;
+                background: Style.field;
+                border-width: 1px;
+                border-color: Style.edge;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 16px;
+                            height: 16px;
+                            Rectangle {
+                                x: 2px;
+                                y: 2px;
+                                width: 9px;
+                                height: 9px;
+                                border-radius: 4.5px;
+                                border-width: 1.6px;
+                                border-color: Style.fg-dim;
+                            }
+                            Icon {
+                                commands: "M 10 10 L 13.5 13.5";
+                                tint: Style.fg-dim;
+                            }
+                        }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        Text {
+                            x: 0;
+                            height: parent.height;
+                            visible: query.text == "";
+                            text: "按名称搜索";
+                            color: Style.fg-dim;
+                            font-size: 14px;
+                            vertical-alignment: center;
+                        }
+                        query := TextInput {
+                            width: parent.width;
+                            height: parent.height;
+                            single-line: true;
+                            vertical-alignment: center;
+                            font-size: 14px;
+                            color: Style.fg;
+                            text <=> root.history-query;
+                            edited => { root.search-history(); }
+                        }
+                    }
+                }
+            }
+
+            // time range
+            Rectangle {
+                height: 30px;
+                border-radius: 10px;
+                background: Style.dark ? #ffffff10 : #ffffff38;
+                HorizontalLayout {
+                    padding: 3px;
+                    spacing: 2px;
+                    for label[i] in ["全部", "今天", "7天", "30天", "本月", "自定义"]: Rectangle {
+                        border-radius: 8px;
+                        background: root.history-range == i ? (Style.dark ? #ffffff38 : #ffffffd9) : transparent;
+                        Text {
+                            text: label;
+                            color: Style.fg;
+                            opacity: root.history-range == i ? 1 : 0.65;
+                            font-size: 12px;
+                            font-weight: root.history-range == i ? 700 : 400;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        TouchArea {
+                            clicked => {
+                                root.history-range = i;
+                                root.search-history();
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.history-range == 5: HorizontalLayout {
+                spacing: 6px;
+                for which in 2: Rectangle {
+                    height: 30px;
+                    border-radius: 10px;
+                    background: Style.field;
+                    border-width: 1px;
+                    border-color: Style.edge;
+                    Text {
+                        x: 10px;
+                        height: parent.height;
+                        visible: (which == 0 ? root.history-from : root.history-to) == "";
+                        text: which == 0 ? "开始 2026-12-01" : "结束（可空）";
+                        color: Style.fg-dim;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                    TextInput {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: parent.height;
+                        single-line: true;
+                        vertical-alignment: center;
+                        font-size: 12.5px;
+                        color: Style.fg;
+                        text: which == 0 ? root.history-from : root.history-to;
+                        edited => {
+                            if which == 0 {
+                                root.history-from = self.text;
+                            } else {
+                                root.history-to = self.text;
+                            }
+                            root.search-history();
+                        }
+                    }
+                }
+            }
+
+            hist-flick := Flickable {
+                vertical-stretch: 1;
+                interactive: false;
+                viewport-width: hist-flick.width;
+                viewport-height: hist-col.preferred-height;
+                hist-col := VerticalLayout {
+                    width: hist-flick.width;
+                    if root.history-rows.length == 0: Text {
+                        height: 60px;
+                        text: "没有找到";
+                        color: Style.fg-dim;
+                        font-size: 13px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    for row in root.history-rows: HorizontalLayout {
+                        height: row.heading ? 30px : 28px;
+                        padding-left: row.sub ? 24px : 8px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        if row.heading: Text {
+                            text: row.before;
+                            color: Style.fg-dim;
+                            font-size: 12px;
+                            font-weight: 700;
+                            vertical-alignment: bottom;
+                        }
+                        if !row.heading: VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 7px;
+                                height: 7px;
+                                border-radius: 3.5px;
+                                background: Cats.color(row.category);
+                            }
+                        }
+                        if !row.heading: HorizontalLayout {
+                            horizontal-stretch: 1;
+                            Text {
+                                horizontal-stretch: 0;
+                                text: row.before;
+                                color: Style.fg;
+                                font-size: 13.5px;
+                                vertical-alignment: center;
+                            }
+                            if row.hit != "": Rectangle {
+                                horizontal-stretch: 0;
+                                width: hit-text.preferred-width + 2px;
+                                border-radius: 3px;
+                                background: #ffd60a8c;
+                                hit-text := Text {
+                                    text: row.hit;
+                                    color: Style.fg;
+                                    font-size: 13.5px;
+                                    vertical-alignment: center;
                                 }
                             }
                             Text {
-                                text: root.cat-name(root.cur-cat);
-                                font-size: 12px;
+                                horizontal-stretch: 1;
+                                text: row.after;
                                 color: Style.fg;
+                                font-size: 13.5px;
                                 vertical-alignment: center;
+                                overflow: elide;
                             }
                         }
-                        TouchArea {
-                            clicked => { root.cur-cat = root.cur-cat == 2 ? 0 : root.cur-cat + 1; }
+                        if !row.heading: Text {
+                            horizontal-stretch: 0;
+                            text: row.time;
+                            color: Style.fg-dim;
+                            font-size: 11.5px;
+                            vertical-alignment: center;
                         }
+                    }
+                }
+            }
+        }
+
+        // ---------- toast ----------
+        if root.toast-text != "": Rectangle {
+            x: 14px;
+            y: root.height - 104px;
+            width: root.width - 28px;
+            height: 38px;
+            border-radius: 12px;
+            background: Style.panel;
+            border-width: 1px;
+            border-color: Style.edge;
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 6px;
+                spacing: 8px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.toast-text;
+                    color: Style.fg;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if root.toast-undo: VerticalLayout {
+                    alignment: center;
+                    Chip {
+                        text: "撤销";
+                        clicked => { root.undo(); }
+                    }
+                }
+            }
+        }
+
+        // ---------- right-click menu ----------
+        if root.menu-open: TouchArea {
+            clicked => { root.menu-open = false; }
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down && e.button == PointerEventButton.right {
+                    root.menu-open = false;
+                }
+            }
+        }
+        if root.menu-open: Rectangle {
+            x: max(6px, root.menu-x);
+            y: max(6px, root.menu-y);
+            width: 166px;
+            height: menu-col.preferred-height;
+            border-radius: 12px;
+            background: Style.panel;
+            border-width: 1px;
+            border-color: Style.edge;
+            menu-col := VerticalLayout {
+                padding: 5px;
+                MenuEntry {
+                    text: "编辑";
+                    clicked => {
+                        root.menu-open = false;
+                        root.edit-category = root.menu-category;
+                        root.edit-index = root.menu-index;
+                    }
+                }
+                MenuEntry {
+                    text: root.menu-sub ? "取消缩进" : "缩进为子项";
+                    clicked => {
+                        root.menu-open = false;
+                        root.indent(root.menu-category, root.menu-index);
+                    }
+                }
+                Rectangle { height: 1px; background: Style.divider; }
+                for c in 3: MenuEntry {
+                    visible: c != root.menu-category;
+                    height: c != root.menu-category ? 32px : 0px;
+                    text: "移到" + Cats.name(c);
+                    show-dot: true;
+                    dot: Cats.color(c);
+                    clicked => {
+                        root.menu-open = false;
+                        root.move-to(root.menu-category, root.menu-index, c);
+                    }
+                }
+                Rectangle { height: 1px; background: Style.divider; }
+                MenuEntry {
+                    text: "删除";
+                    tint: #ff453a;
+                    clicked => {
+                        root.menu-open = false;
+                        root.remove(root.menu-category, root.menu-index);
                     }
                 }
             }

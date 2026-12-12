@@ -2,376 +2,724 @@
 
 mod glass;
 mod platform;
+mod shell;
+mod store;
+mod tray;
 
 use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use chrono::{Datelike, Local};
-use slint::{ComponentHandle, Image, Model, ModelRc, PhysicalPosition, Timer, TimerMode, VecModel};
+use chrono::{Datelike, NaiveDate};
+use global_hotkey::hotkey::{Code, HotKey, Modifiers};
+use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+use slint::{ComponentHandle, ModelRc, Timer, TimerMode, VecModel};
+
+use store::{Entry, Lists, Range};
 
 slint::include_modules!();
 
 const WEEKDAYS: [&str; 7] = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+/// Row geometry in ui/app.slint, used to work out where a dragged item lands.
+const HEADER_HEIGHT: f32 = 32.0;
+const ROW_HEIGHT: f32 = 34.0;
+const UNDO_LIMIT: usize = 20;
+const HOTKEY_NAMES: [&str; 4] = ["Win+Alt+T", "Ctrl+Alt+T", "Ctrl+Shift+Space", "关闭"];
+const DEFAULT_CLARITY: f32 = 15.0;
 
-/// Default logical window size, and the smallest it can be resized to.
-const DEFAULT_SIZE: (f32, f32) = (320.0, 440.0);
-const MIN_SIZE: (f32, f32) = (240.0, 180.0);
-/// Logical gap kept between a snapped window and the screen edge / taskbar.
-const MARGIN: f32 = 12.0;
-/// Logical distance from an edge within which a released window snaps to it.
-const SNAP: f32 = 48.0;
-
-/// Where the window is. The bottom edge is the anchor, so a taller window grows upwards.
-/// x and bottom are physical pixels; width and height are logical.
-struct Placement {
-    x: i32,
-    bottom: i32,
-    width: f32,
-    height: f32,
-    scale: f32,
-}
-
-impl Placement {
-    fn physical_size(&self) -> (i32, i32) {
-        ((self.width * self.scale).round().max(1.0) as i32, (self.height * self.scale).round().max(1.0) as i32)
-    }
-
-    /// Keeps the window inside the work area.
-    fn clamp(&mut self) {
-        let wa = platform::work_area();
-        let max_w = (wa.right - wa.left) as f32 / self.scale;
-        let max_h = (wa.bottom - wa.top) as f32 / self.scale;
-        self.width = self.width.clamp(MIN_SIZE.0.min(max_w), max_w);
-        self.height = self.height.clamp(MIN_SIZE.1.min(max_h), max_h);
-        let (w, h) = self.physical_size();
-        self.x = self.x.clamp(wa.left, (wa.right - w).max(wa.left));
-        self.bottom = self.bottom.clamp((wa.top + h).min(wa.bottom), wa.bottom);
+fn hotkey(index: usize) -> Option<HotKey> {
+    match index {
+        0 => Some(HotKey::new(Some(Modifiers::META | Modifiers::ALT), Code::KeyT)),
+        1 => Some(HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyT)),
+        2 => Some(HotKey::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::Space)),
+        _ => None,
     }
 }
 
-/// Owns the window position and size and the glass backdrop, and keeps them in sync.
-struct Shell {
+// ---------- settings ----------
+
+struct Settings {
+    data_dir: Option<PathBuf>,
+    /// 0 frosted … 100 clear
+    clarity: f32,
+    hotkey: usize,
+}
+
+impl Settings {
+    fn file() -> Option<PathBuf> {
+        platform::config_dir().map(|d| d.join("settings.txt"))
+    }
+
+    fn load() -> Settings {
+        let mut s = Settings { data_dir: None, clarity: DEFAULT_CLARITY, hotkey: 0 };
+        let text = Self::file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+        for line in text.lines() {
+            let Some((key, value)) = line.split_once('=') else { continue };
+            let value = value.trim();
+            match key.trim() {
+                "data_dir" if !value.is_empty() => s.data_dir = Some(PathBuf::from(value)),
+                "clarity" => s.clarity = value.parse().unwrap_or(DEFAULT_CLARITY),
+                "hotkey" => s.hotkey = value.parse().unwrap_or(0).min(HOTKEY_NAMES.len() - 1),
+                _ => {}
+            }
+        }
+        s
+    }
+
+    fn save(&self) {
+        let Some(file) = Self::file() else { return };
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let text = format!(
+            "data_dir={}\nclarity={}\nhotkey={}\n",
+            self.data_dir.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
+            self.clarity.round(),
+            self.hotkey
+        );
+        let _ = std::fs::write(file, text);
+    }
+
+    fn data_dir(&self) -> PathBuf {
+        self.data_dir
+            .clone()
+            .or_else(platform::config_dir)
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+}
+
+// ---------- controller ----------
+
+struct Todo {
     ui: slint::Weak<App>,
-    place: RefCell<Placement>,
-    backdrop: RefCell<glass::Backdrop>,
-    /// Capturing the desktop layer works; otherwise we fall back to the wallpaper file.
-    desktop_capture: Cell<bool>,
-    /// Being dragged, resized or gliding into place.
-    moving: Cell<bool>,
-    wallpaper_sig: RefCell<String>,
-    snap_anim: Timer,
-    watch: Timer,
+    shell: Rc<shell::Shell>,
+    settings: RefCell<Settings>,
+    lists: RefCell<Lists>,
+    undo: RefCell<Vec<Lists>>,
+    models: [Rc<VecModel<TodoItem>>; 3],
+    day: Cell<NaiveDate>,
+    save_timer: Timer,
+    toast_timer: Timer,
+    tick_timer: Timer,
+    ticks: Cell<u32>,
+    /// modification times of the list files right after we wrote them
+    written: RefCell<[Option<SystemTime>; 3]>,
+    history_cache: RefCell<Option<(Option<SystemTime>, Rc<Vec<store::HistoryEntry>>)>>,
+    hotkeys: Option<GlobalHotKeyManager>,
+    active_hotkey: RefCell<Option<HotKey>>,
+    tray: Option<tray::Tray>,
+    instance: platform::Instance,
+    raised: Cell<bool>,
+    visible: Cell<bool>,
 }
 
-impl Shell {
-    /// Applies size and position to the window and redraws the glass for its spot.
-    fn refresh(&self) {
-        let Some(ui) = self.ui.upgrade() else { return };
-        let mut p = self.place.borrow_mut();
-        p.clamp();
-        let (w, h) = p.physical_size();
-        let y = p.bottom - h;
-        ui.set_win_width(p.width);
-        ui.set_win_height(p.height);
-        ui.window().set_position(PhysicalPosition::new(p.x, y));
-        let (pixels, dark) = self.backdrop.borrow().render(p.x, y, w as u32, h as u32, p.scale);
-        ui.set_glass(Image::from_rgb8(pixels));
-        ui.global::<Style>().set_dark(dark);
+fn mtime(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// An item plus the sub-items that follow it (a sub-item on its own is a block of one).
+fn block_len(list: &[Entry], idx: usize) -> usize {
+    if list[idx].sub {
+        return 1;
+    }
+    1 + list[idx + 1..].iter().take_while(|e| e.sub).count()
+}
+
+fn day_label(day: NaiveDate, today: NaiveDate) -> String {
+    let weekday = WEEKDAYS[day.weekday().num_days_from_monday() as usize];
+    if day.year() == today.year() {
+        format!("{}月{}日 {}", day.month(), day.day(), weekday)
+    } else {
+        format!("{}年{}月{}日 {}", day.year(), day.month(), day.day(), weekday)
+    }
+}
+
+impl Todo {
+    fn data_dir(&self) -> PathBuf {
+        self.settings.borrow().data_dir()
     }
 
-    /// Re-captures the desktop around the window. Returns true if what is behind changed.
-    fn capture_fine(&self) -> bool {
-        if !self.desktop_capture.get() {
-            return false;
-        }
-        let (x, y, w, h) = {
-            let p = self.place.borrow();
-            let (w, h) = p.physical_size();
-            let m = (glass::FINE_MARGIN * p.scale).round() as i32;
-            (p.x - m, p.bottom - h - m, w + 2 * m, h + 2 * m)
-        };
-        match platform::capture_desktop(|cap| glass::Layer::fine(cap, x, y, w, h)) {
-            Some(Some(layer)) => {
-                let mut b = self.backdrop.borrow_mut();
-                if b.fine.as_ref() == Some(&layer) {
-                    return false;
-                }
-                b.fine = Some(layer);
-                true
-            }
-            Some(None) => false,
-            None => {
-                // Windows would not render the desktop: use the wallpaper file from now on.
-                self.desktop_capture.set(false);
-                let (sw, sh) = platform::screen_size();
-                *self.backdrop.borrow_mut() = glass::Backdrop::from_wallpaper(&platform::wallpaper(), sw, sh);
-                true
-            }
+    fn sync(&self) {
+        let lists = self.lists.borrow();
+        for (cat, model) in self.models.iter().enumerate() {
+            model.set_vec(
+                lists[cat]
+                    .iter()
+                    .map(|e| TodoItem { text: e.text.as_str().into(), done: e.done, sub: e.sub })
+                    .collect::<Vec<_>>(),
+            );
         }
     }
 
-    /// Start of a drag or resize: keep a low-resolution copy of the whole desktop meanwhile.
-    fn begin_move(&self) {
-        self.snap_anim.stop();
-        if self.moving.replace(true) || !self.desktop_capture.get() {
-            return;
-        }
-        if let Some(coarse) = platform::capture_desktop(|cap| glass::Layer::coarse(cap)) {
-            self.backdrop.borrow_mut().coarse = Some(coarse);
-        }
-    }
-
-    /// The window has settled: capture its new surroundings sharply and free the big copy.
-    fn settle(&self) {
-        self.moving.set(false);
-        if self.desktop_capture.get() {
-            self.capture_fine();
-            self.backdrop.borrow_mut().coarse = None;
-        }
-        self.refresh();
-    }
-
-    fn drag_by(&self, dx: f32, dy: f32) {
+    /// Every user change goes through here: remembered for undo, shown, and saved shortly after.
+    fn mutate(self: &Rc<Self>, change: impl FnOnce(&mut Lists)) {
         {
-            let mut p = self.place.borrow_mut();
-            p.x += (dx * p.scale).round() as i32;
-            p.bottom += (dy * p.scale).round() as i32;
+            let mut undo = self.undo.borrow_mut();
+            undo.push(self.lists.borrow().clone());
+            if undo.len() > UNDO_LIMIT {
+                undo.remove(0);
+            }
         }
-        self.refresh();
-    }
-
-    /// `edges`: 1 left, 2 top, 4 right, 8 bottom. The opposite edges stay put.
-    fn resize_by(&self, edges: i32, dx: f32, dy: f32) {
         {
-            let mut p = self.place.borrow_mut();
-            if edges & 1 != 0 {
-                let width = (p.width - dx).max(MIN_SIZE.0);
-                p.x += ((p.width - width) * p.scale).round() as i32;
-                p.width = width;
-            }
-            if edges & 4 != 0 {
-                p.width = (p.width + dx).max(MIN_SIZE.0);
-            }
-            if edges & 2 != 0 {
-                p.height = (p.height - dy).max(MIN_SIZE.1);
-            }
-            if edges & 8 != 0 {
-                let height = (p.height + dy).max(MIN_SIZE.1);
-                p.bottom += ((height - p.height) * p.scale).round() as i32;
-                p.height = height;
+            let mut lists = self.lists.borrow_mut();
+            change(&mut lists);
+            for list in lists.iter_mut() {
+                store::normalize(list);
             }
         }
-        self.refresh();
+        self.sync();
+        self.schedule_save();
     }
 
-    /// On release: glide to the right / bottom edge if close to it, then remember the spot.
-    fn drag_end(self: &Rc<Self>) {
-        let (from, to, size) = {
-            let mut p = self.place.borrow_mut();
-            p.clamp();
-            let (w, _) = p.physical_size();
-            let wa = platform::work_area();
-            let snap = (SNAP * p.scale) as i32;
-            let margin = (MARGIN * p.scale).round() as i32;
-            let mut to = (p.x, p.bottom);
-            if wa.right - (p.x + w) < snap {
-                to.0 = wa.right - w - margin;
-            }
-            if wa.bottom - p.bottom < snap {
-                to.1 = wa.bottom - margin;
-            }
-            ((p.x, p.bottom), to, (p.width, p.height))
-        };
-        save_layout(to, size);
-        if from == to {
-            self.settle();
-            return;
-        }
-
-        const STEPS: u32 = 10;
-        let step = Cell::new(0u32);
-        let me: Weak<Shell> = Rc::downgrade(self);
-        self.snap_anim.start(TimerMode::Repeated, Duration::from_millis(14), move || {
-            let Some(me) = me.upgrade() else { return };
-            let n = step.get() + 1;
-            step.set(n);
-            let t = n as f32 / STEPS as f32;
-            let ease = 1.0 - (1.0 - t).powi(3);
-            {
-                let mut p = me.place.borrow_mut();
-                p.x = from.0 + ((to.0 - from.0) as f32 * ease).round() as i32;
-                p.bottom = from.1 + ((to.1 - from.1) as f32 * ease).round() as i32;
-            }
-            me.refresh();
-            if n >= STEPS {
-                me.snap_anim.stop();
-                me.settle();
+    fn schedule_save(self: &Rc<Self>) {
+        let me = Rc::downgrade(self);
+        self.save_timer.start(TimerMode::SingleShot, Duration::from_millis(300), move || {
+            if let Some(me) = me.upgrade() {
+                me.save_now();
             }
         });
     }
 
-    /// Every few seconds: pick up new icons, files or a new wallpaper behind the window.
-    fn check_background(&self) {
-        if self.moving.get() {
+    fn save_now(&self) {
+        self.save_timer.stop();
+        let dir = self.data_dir();
+        if store::save(&dir, &self.lists.borrow()).is_err() {
+            self.toast("保存失败，请检查数据目录", false);
             return;
         }
-        if self.desktop_capture.get() {
-            if self.capture_fine() {
-                self.refresh();
+        let paths = store::list_paths(&dir);
+        *self.written.borrow_mut() = [mtime(&paths[0]), mtime(&paths[1]), mtime(&paths[2])];
+    }
+
+    /// Picks up edits made to the Markdown files outside the app.
+    fn reload_if_changed(&self) {
+        if self.save_timer.running() {
+            return;
+        }
+        let dir = self.data_dir();
+        let paths = store::list_paths(&dir);
+        let now = [mtime(&paths[0]), mtime(&paths[1]), mtime(&paths[2])];
+        if now != *self.written.borrow() {
+            *self.lists.borrow_mut() = store::load(&dir);
+            *self.written.borrow_mut() = now;
+            self.sync();
+        }
+    }
+
+    /// Moves items finished before today into the history.
+    fn roll_over(&self) {
+        let today = store::today();
+        let moved = store::take_finished(&mut self.lists.borrow_mut(), today);
+        if moved.is_empty() {
+            return;
+        }
+        let dir = self.data_dir();
+        let _ = store::append_history(&dir, &moved);
+        self.undo.borrow_mut().clear();
+        self.sync();
+        self.save_now();
+    }
+
+    fn update_date(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let today = store::today();
+        self.day.set(today);
+        ui.set_date_text(format!("{}月{}日", today.month(), today.day()).into());
+        ui.set_weekday_text(WEEKDAYS[today.weekday().num_days_from_monday() as usize].into());
+    }
+
+    fn toast(&self, text: &str, undo: bool) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        ui.set_toast_text(text.into());
+        ui.set_toast_undo(undo);
+        let weak = self.ui.clone();
+        self.toast_timer.start(TimerMode::SingleShot, Duration::from_secs(4), move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_toast_text("".into());
             }
+        });
+    }
+
+    fn undo(self: &Rc<Self>) {
+        let Some(previous) = self.undo.borrow_mut().pop() else {
+            self.toast("没有可以撤销的操作", false);
+            return;
+        };
+        *self.lists.borrow_mut() = previous;
+        self.sync();
+        self.schedule_save();
+        self.toast("已撤销", false);
+    }
+
+    // ----- list actions -----
+
+    fn toggle(self: &Rc<Self>, cat: usize, idx: usize) {
+        self.mutate(|lists| {
+            let list = &mut lists[cat];
+            if idx >= list.len() {
+                return;
+            }
+            let done = !list[idx].done;
+            let len = block_len(list, idx);
+            for e in &mut list[idx..idx + len] {
+                e.done = done;
+                e.done_at = if done { Some(store::now()) } else { None };
+            }
+        });
+    }
+
+    fn add(self: &Rc<Self>, cat: usize, text: &str) {
+        let text = text.trim();
+        if text.is_empty() {
             return;
         }
-        let sig = platform::wallpaper_signature();
-        if *self.wallpaper_sig.borrow() == sig {
+        let entry = Entry::new(text);
+        self.mutate(|lists| lists[cat].push(entry));
+    }
+
+    fn remove(self: &Rc<Self>, cat: usize, idx: usize) {
+        let Some(name) = self.lists.borrow()[cat].get(idx).map(|e| e.text.clone()) else { return };
+        self.mutate(|lists| {
+            let len = block_len(&lists[cat], idx);
+            lists[cat].drain(idx..idx + len);
+        });
+        self.toast(&format!("已删除「{name}」"), true);
+    }
+
+    fn rename(self: &Rc<Self>, cat: usize, idx: usize, text: &str) {
+        let text = text.trim().to_string();
+        let current = self.lists.borrow()[cat].get(idx).map(|e| e.text.clone());
+        match current {
+            None => {}
+            Some(_) if text.is_empty() => self.remove(cat, idx),
+            Some(old) if old == text => {}
+            Some(_) => self.mutate(|lists| lists[cat][idx].text = text),
+        }
+    }
+
+    fn indent(self: &Rc<Self>, cat: usize, idx: usize) {
+        self.mutate(|lists| {
+            let list = &mut lists[cat];
+            if idx < list.len() && idx > 0 {
+                list[idx].sub = !list[idx].sub;
+            } else if idx == 0 && !list.is_empty() {
+                list[0].sub = false;
+            }
+        });
+    }
+
+    fn move_to(self: &Rc<Self>, cat: usize, idx: usize, to: usize) {
+        if cat == to {
             return;
         }
-        *self.wallpaper_sig.borrow_mut() = sig;
-        let (sw, sh) = platform::screen_size();
-        *self.backdrop.borrow_mut() = glass::Backdrop::from_wallpaper(&platform::wallpaper(), sw, sh);
-        self.refresh();
+        self.mutate(|lists| {
+            if idx >= lists[cat].len() {
+                return;
+            }
+            let len = block_len(&lists[cat], idx);
+            let mut block: Vec<Entry> = lists[cat].drain(idx..idx + len).collect();
+            block[0].sub = false;
+            lists[to].extend(block);
+        });
     }
-}
 
-fn layout_file() -> Option<std::path::PathBuf> {
-    platform::config_dir().map(|d| d.join("window.txt"))
-}
-
-/// x bottom (physical), width height (logical)
-fn load_layout() -> Option<((i32, i32), (f32, f32))> {
-    let text = std::fs::read_to_string(layout_file()?).ok()?;
-    let v: Vec<f32> = text.split_whitespace().filter_map(|v| v.parse().ok()).collect();
-    let pos = (*v.first()? as i32, *v.get(1)? as i32);
-    let size = (v.get(2).copied().unwrap_or(DEFAULT_SIZE.0), v.get(3).copied().unwrap_or(DEFAULT_SIZE.1));
-    Some((pos, size))
-}
-
-fn save_layout((x, bottom): (i32, i32), (width, height): (f32, f32)) {
-    if let Some(file) = layout_file() {
-        if let Some(dir) = file.parent() {
-            let _ = std::fs::create_dir_all(dir);
+    /// Where an item dragged to `y` (list content coordinates) would land,
+    /// and the y of the line that shows it.
+    fn drop_target(&self, y: f32) -> (usize, usize, f32) {
+        let lists = self.lists.borrow();
+        let mut top = 0.0;
+        for (cat, list) in lists.iter().enumerate() {
+            let rows_top = top + HEADER_HEIGHT;
+            let end = rows_top + list.len() as f32 * ROW_HEIGHT;
+            if y < end || cat == 2 {
+                let slot = ((y - rows_top) / ROW_HEIGHT).round().clamp(0.0, list.len() as f32) as usize;
+                return (cat, slot, rows_top + slot as f32 * ROW_HEIGHT);
+            }
+            top = end;
         }
-        let _ = std::fs::write(file, format!("{x} {bottom} {} {}", width.round(), height.round()));
+        unreachable!()
     }
-}
 
-fn item(text: &str, done: bool, sub: bool) -> TodoItem {
-    TodoItem { text: text.into(), done, sub }
+    fn reorder_move(&self, y: f32) {
+        let (_, _, line) = self.drop_target(y);
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_drop_y(line);
+        }
+    }
+
+    fn reorder_end(self: &Rc<Self>, cat: usize, idx: usize, y: f32) {
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_drop_y(-1.0);
+        }
+        let (to, slot, _) = self.drop_target(y);
+        {
+            let lists = self.lists.borrow();
+            if idx >= lists[cat].len() {
+                return;
+            }
+            let len = block_len(&lists[cat], idx);
+            if to == cat && slot >= idx && slot <= idx + len {
+                return; // dropped onto itself
+            }
+        }
+        self.mutate(|lists| {
+            let len = block_len(&lists[cat], idx);
+            let mut block: Vec<Entry> = lists[cat].drain(idx..idx + len).collect();
+            let mut slot = slot;
+            if to == cat && slot > idx {
+                slot -= len;
+            }
+            if slot == 0 {
+                block[0].sub = false;
+            }
+            let slot = slot.min(lists[to].len());
+            lists[to].splice(slot..slot, block);
+        });
+    }
+
+    // ----- history -----
+
+    fn history(&self) -> Rc<Vec<store::HistoryEntry>> {
+        let dir = self.data_dir();
+        let stamp = mtime(&store::history_path(&dir));
+        if let Some((cached_stamp, entries)) = self.history_cache.borrow().as_ref() {
+            if *cached_stamp == stamp {
+                return entries.clone();
+            }
+        }
+        let entries = Rc::new(store::load_history(&dir));
+        *self.history_cache.borrow_mut() = Some((stamp, entries.clone()));
+        entries
+    }
+
+    fn search_history(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let range = match ui.get_history_range() {
+            0 => Range::All,
+            1 => Range::Today,
+            2 => Range::Days(7),
+            3 => Range::Days(30),
+            4 => Range::ThisMonth,
+            _ => Range::Between(
+                store::parse_day(&ui.get_history_from()),
+                store::parse_day(&ui.get_history_to()),
+            ),
+        };
+        let history = self.history();
+        let results = store::search(&history, &ui.get_history_query(), &range);
+        let today = store::today();
+        let mut rows = Vec::with_capacity(results.len() + 16);
+        let mut last_day = None;
+        for (entry, span) in &results {
+            let day = entry.done_at.date();
+            if last_day != Some(day) {
+                last_day = Some(day);
+                rows.push(HistoryRow {
+                    heading: true,
+                    before: day_label(day, today).into(),
+                    hit: "".into(),
+                    after: "".into(),
+                    category: 0,
+                    time: "".into(),
+                    sub: false,
+                });
+            }
+            let chars: Vec<char> = entry.text.chars().collect();
+            let (before, hit, after) = match span {
+                Some((a, b)) => (
+                    chars[..*a].iter().collect::<String>(),
+                    chars[*a..*b].iter().collect::<String>(),
+                    chars[*b..].iter().collect::<String>(),
+                ),
+                None => (String::new(), String::new(), entry.text.clone()),
+            };
+            rows.push(HistoryRow {
+                heading: false,
+                before: before.into(),
+                hit: hit.into(),
+                after: after.into(),
+                category: entry.category as i32,
+                time: entry.done_at.format("%H:%M").to_string().into(),
+                sub: entry.sub,
+            });
+        }
+        ui.set_history_count(results.len() as i32);
+        ui.set_history_rows(ModelRc::new(VecModel::from(rows)));
+    }
+
+    // ----- settings -----
+
+    fn set_clarity(&self, value: f32) {
+        let value = value.clamp(0.0, 100.0);
+        self.settings.borrow_mut().clarity = value;
+        self.settings.borrow().save();
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_clarity(value);
+        }
+        self.shell.set_clarity(value / 100.0);
+    }
+
+    fn apply_hotkey(&self, index: usize) -> bool {
+        let Some(manager) = &self.hotkeys else { return false };
+        if let Some(old) = self.active_hotkey.borrow_mut().take() {
+            let _ = manager.unregister(old);
+        }
+        match hotkey(index) {
+            Some(key) => {
+                if manager.register(key.clone()).is_ok() {
+                    *self.active_hotkey.borrow_mut() = Some(key);
+                    true
+                } else {
+                    false
+                }
+            }
+            None => true,
+        }
+    }
+
+    fn cycle_hotkey(&self) {
+        let next = (self.settings.borrow().hotkey + 1) % HOTKEY_NAMES.len();
+        self.settings.borrow_mut().hotkey = next;
+        self.settings.borrow().save();
+        if !self.apply_hotkey(next) {
+            self.toast(&format!("{} 已被其它程序占用", HOTKEY_NAMES[next]), false);
+        }
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_hotkey_text(HOTKEY_NAMES[next].into());
+        }
+    }
+
+    fn change_data_dir(&self) {
+        let Some(dir) = rfd::FileDialog::new().set_title("选择数据目录").pick_folder() else { return };
+        if dir == self.data_dir() {
+            return;
+        }
+        let old = self.data_dir();
+        if store::save(&dir, &self.lists.borrow()).is_err() {
+            self.toast("这个文件夹无法写入", false);
+            return;
+        }
+        let old_history = store::history_path(&old);
+        let new_history = store::history_path(&dir);
+        if old_history.is_file() && !new_history.exists() {
+            let _ = std::fs::copy(&old_history, &new_history);
+        }
+        self.settings.borrow_mut().data_dir = Some(dir.clone());
+        self.settings.borrow().save();
+        *self.history_cache.borrow_mut() = None;
+        self.save_now();
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_data_dir(dir.display().to_string().into());
+        }
+        self.toast("数据目录已更改", false);
+    }
+
+    // ----- window -----
+
+    fn raise(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        if !self.visible.get() {
+            let _ = ui.show();
+            self.visible.set(true);
+        }
+        platform::raise(&ui);
+        ui.invoke_focus_input();
+        self.raised.set(true);
+    }
+
+    fn lower(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        platform::lower(&ui);
+        self.raised.set(false);
+    }
+
+    fn toggle_visible(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        if self.visible.get() {
+            let _ = ui.hide();
+            self.visible.set(false);
+            self.raised.set(false);
+        } else {
+            self.raise();
+        }
+    }
+
+    fn quit(&self) {
+        self.save_now();
+        let _ = slint::quit_event_loop();
+    }
+
+    /// Runs five times a second: tray, hotkey, second launches, focus; and every 3 s
+    /// external edits and the date.
+    fn tick(&self) {
+        if let Some(tray) = &self.tray {
+            for action in tray.poll() {
+                match action {
+                    tray::TrayAction::Toggle => self.toggle_visible(),
+                    tray::TrayAction::Settings => {
+                        self.raise();
+                        if let Some(ui) = self.ui.upgrade() {
+                            ui.set_page(1);
+                        }
+                    }
+                    tray::TrayAction::Quit => self.quit(),
+                }
+            }
+        }
+        while let Ok(event) = GlobalHotKeyEvent::receiver().try_recv() {
+            let ours = self.active_hotkey.borrow().as_ref().is_some_and(|k| k.id() == event.id);
+            if ours && event.state == HotKeyState::Pressed {
+                if self.raised.get() {
+                    self.lower();
+                } else {
+                    self.raise();
+                }
+            }
+        }
+        if self.instance.take_show_request() {
+            self.raise();
+        }
+        if self.raised.get() {
+            if let Some(ui) = self.ui.upgrade() {
+                if !platform::is_foreground(&ui) {
+                    self.lower();
+                }
+            }
+        }
+
+        let n = self.ticks.get().wrapping_add(1);
+        self.ticks.set(n);
+        if n % 15 == 0 {
+            self.reload_if_changed();
+            if store::today() != self.day.get() {
+                self.update_date();
+                self.roll_over();
+            }
+        }
+    }
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    // a second launch just brings the running copy forward
+    let Some(instance) = platform::single_instance() else { return Ok(()) };
+
     let ui = App::new()?;
+    let settings = Settings::load();
+    let data_dir = settings.data_dir();
 
-    let now = Local::now();
-    ui.set_date_text(format!("{}月{}日", now.month(), now.day()).into());
-    ui.set_weekday_text(WEEKDAYS[now.weekday().num_days_from_monday() as usize].into());
-
-    // Sample data for the prototype; reading and writing the Markdown files comes later.
-    let models: Rc<[Rc<VecModel<TodoItem>>; 3]> = Rc::new([
-        Rc::new(VecModel::from(vec![
-            item("给房东转账", false, false),
-            item("回复客户邮件", false, false),
-        ])),
-        Rc::new(VecModel::from(vec![
-            item("写周报", false, false),
-            item("收集本周数据", true, true),
-            item("整理成表格", false, true),
-            item("买牛奶", true, false),
-        ])),
-        Rc::new(VecModel::from(vec![item("每周跑步三次", false, false)])),
-    ]);
+    let shell = shell::Shell::new(&ui, settings.clarity / 100.0);
+    let models: [Rc<VecModel<TodoItem>>; 3] = Default::default();
     ui.set_urgent(ModelRc::from(models[0].clone()));
     ui.set_todo(ModelRc::from(models[1].clone()));
     ui.set_longterm(ModelRc::from(models[2].clone()));
+    ui.set_clarity(settings.clarity);
+    ui.set_hotkey_text(HOTKEY_NAMES[settings.hotkey].into());
+    ui.set_data_dir(data_dir.display().to_string().into());
+    ui.set_autostart(platform::autostart_enabled());
 
-    ui.on_toggle({
-        let models = models.clone();
-        move |cat, idx| toggle(&models[cat as usize], idx as usize)
-    });
-    ui.on_add({
-        let models = models.clone();
-        move |cat, text| {
-            let text = text.trim();
-            if !text.is_empty() {
-                models[cat as usize].push(item(text, false, false));
-            }
-        }
-    });
-
-    // Window placement and glass.
-    let scale = platform::system_scale();
-    let wa = platform::work_area();
-    let margin = (MARGIN * scale).round() as i32;
-    let ((x, bottom), (width, height)) = load_layout().unwrap_or((
-        (wa.right - (DEFAULT_SIZE.0 * scale).round() as i32 - margin, wa.bottom - margin),
-        DEFAULT_SIZE,
-    ));
-    let shell = Rc::new(Shell {
+    let hotkey_index = settings.hotkey;
+    let todo = Rc::new(Todo {
         ui: ui.as_weak(),
-        place: RefCell::new(Placement { x, bottom, width, height, scale }),
-        backdrop: RefCell::new(glass::Backdrop { coarse: None, fine: None }),
-        desktop_capture: Cell::new(true),
-        moving: Cell::new(false),
-        wallpaper_sig: RefCell::new(platform::wallpaper_signature()),
-        snap_anim: Timer::default(),
-        watch: Timer::default(),
+        shell: shell.clone(),
+        settings: RefCell::new(settings),
+        lists: RefCell::new(store::load(&data_dir)),
+        undo: RefCell::new(Vec::new()),
+        models,
+        day: Cell::new(store::today()),
+        save_timer: Timer::default(),
+        toast_timer: Timer::default(),
+        tick_timer: Timer::default(),
+        ticks: Cell::new(0),
+        written: RefCell::new([None; 3]),
+        history_cache: RefCell::new(None),
+        hotkeys: GlobalHotKeyManager::new().ok(),
+        active_hotkey: RefCell::new(None),
+        tray: tray::Tray::new(),
+        instance,
+        raised: Cell::new(false),
+        visible: Cell::new(true),
     });
-    shell.capture_fine();
-    shell.refresh();
-
-    ui.on_drag_start({
-        let shell = shell.clone();
-        move || shell.begin_move()
-    });
-    ui.on_drag_by({
-        let shell = shell.clone();
-        move |dx, dy| shell.drag_by(dx, dy)
-    });
-    ui.on_resize_by({
-        let shell = shell.clone();
-        move |edges, dx, dy| shell.resize_by(edges, dx, dy)
-    });
-    ui.on_drag_end({
-        let shell = shell.clone();
-        move || shell.drag_end()
-    });
-
-    let weak_shell = Rc::downgrade(&shell);
-    shell.watch.start(TimerMode::Repeated, Duration::from_secs(3), move || {
-        if let Some(shell) = weak_shell.upgrade() {
-            shell.check_background();
-        }
-    });
-
-    platform::setup(&ui, {
-        let shell = shell.clone();
-        move |scale| {
-            shell.place.borrow_mut().scale = scale;
-            shell.capture_fine();
-            shell.refresh();
-        }
-    });
-
-    ui.run()
-}
-
-/// Checking a parent also checks (or unchecks) its sub-items.
-fn toggle(model: &VecModel<TodoItem>, idx: usize) {
-    let Some(mut it) = model.row_data(idx) else { return };
-    it.done = !it.done;
-    let done = it.done;
-    let is_parent = !it.sub;
-    model.set_row_data(idx, it);
-
-    if is_parent {
-        let mut i = idx + 1;
-        while let Some(mut child) = model.row_data(i) {
-            if !child.sub {
-                break;
-            }
-            child.done = done;
-            model.set_row_data(i, child);
-            i += 1;
-        }
+    {
+        let dir = todo.data_dir();
+        let paths = store::list_paths(&dir);
+        *todo.written.borrow_mut() = [mtime(&paths[0]), mtime(&paths[1]), mtime(&paths[2])];
     }
+    todo.update_date();
+    todo.roll_over();
+    todo.sync();
+    if !todo.apply_hotkey(hotkey_index) {
+        todo.toast(&format!("{} 已被其它程序占用", HOTKEY_NAMES[hotkey_index]), false);
+    }
+
+    // ----- list -----
+    let t = todo.clone();
+    ui.on_toggle(move |c, i| t.toggle(c as usize, i as usize));
+    let t = todo.clone();
+    ui.on_add(move |c, text| t.add(c as usize, &text));
+    let t = todo.clone();
+    ui.on_remove(move |c, i| t.remove(c as usize, i as usize));
+    let t = todo.clone();
+    ui.on_rename(move |c, i, text| t.rename(c as usize, i as usize, &text));
+    let t = todo.clone();
+    ui.on_indent(move |c, i| t.indent(c as usize, i as usize));
+    let t = todo.clone();
+    ui.on_move_to(move |c, i, to| t.move_to(c as usize, i as usize, to as usize));
+    let t = todo.clone();
+    ui.on_undo(move || t.undo());
+    let t = todo.clone();
+    ui.on_reorder_move(move |_, _, y| t.reorder_move(y));
+    let t = todo.clone();
+    ui.on_reorder_end(move |c, i, y| t.reorder_end(c as usize, i as usize, y));
+    let t = todo.clone();
+    ui.on_lower(move || t.lower());
+
+    // ----- settings and history -----
+    let t = todo.clone();
+    ui.on_set_autostart(move |on| {
+        if let Some(ui) = t.ui.upgrade() {
+            ui.set_autostart(platform::set_autostart(on));
+        }
+    });
+    let t = todo.clone();
+    ui.on_set_clarity(move |v| t.set_clarity(v));
+    let t = todo.clone();
+    ui.on_cycle_hotkey(move || t.cycle_hotkey());
+    let t = todo.clone();
+    ui.on_change_data_dir(move || t.change_data_dir());
+    let t = todo.clone();
+    ui.on_open_data_dir(move || {
+        let dir = t.data_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        platform::open_folder(&dir);
+    });
+    let t = todo.clone();
+    ui.on_quit(move || t.quit());
+    let t = todo.clone();
+    ui.on_search_history(move || t.search_history());
+
+    // ----- window -----
+    let s = shell.clone();
+    ui.on_drag_start(move || s.begin_move());
+    let s = shell.clone();
+    ui.on_drag_by(move |dx, dy| s.drag_by(dx, dy));
+    let s = shell.clone();
+    ui.on_resize_by(move |edges, dx, dy| s.resize_by(edges, dx, dy));
+    let s = shell.clone();
+    ui.on_drag_end(move || s.drag_end());
+
+    let weak: Weak<Todo> = Rc::downgrade(&todo);
+    todo.tick_timer.start(TimerMode::Repeated, Duration::from_millis(200), move || {
+        if let Some(todo) = weak.upgrade() {
+            todo.tick();
+        }
+    });
+
+    let s = shell.clone();
+    platform::setup(&ui, move |scale| s.set_scale(scale));
+
+    ui.show()?;
+    slint::run_event_loop_until_quit()?;
+    todo.save_now();
+    Ok(())
 }

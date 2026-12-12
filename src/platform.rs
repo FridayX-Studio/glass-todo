@@ -7,7 +7,7 @@ use slint::winit_030::winit::platform::windows::WindowExtWindows;
 use slint::winit_030::winit::window::{Window, WindowLevel};
 use slint::winit_030::WinitWindowAccessor;
 use slint::ComponentHandle;
-use windows_sys::Win32::Foundation::{HWND, RECT};
+use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, RECT, WAIT_OBJECT_0};
 use windows_sys::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
 };
@@ -16,10 +16,16 @@ use windows_sys::Win32::Graphics::Gdi::{
     SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
 };
 use windows_sys::Win32::Storage::Xps::PrintWindow;
-use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+use windows_sys::Win32::System::Registry::{
+    RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ,
+};
+use windows_sys::Win32::System::Threading::{
+    CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
+};
 use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetSystemMetrics, GetWindowRect, SystemParametersInfoW, SM_CXSCREEN, SM_CYSCREEN, SPI_GETDESKWALLPAPER,
+    FindWindowW, GetForegroundWindow, GetSystemMetrics, GetWindowRect, SetForegroundWindow,
+    SystemParametersInfoW, SM_CXSCREEN, SM_CYSCREEN, SPI_GETDESKWALLPAPER,
     SPI_GETWORKAREA,
 };
 
@@ -76,6 +82,91 @@ fn hwnd(ui: &App) -> Option<HWND> {
         RawWindowHandle::Win32(h) => Some(h.hwnd.get() as HWND),
         _ => None,
     }
+}
+
+/// Brings the window above other windows and gives it keyboard focus.
+pub fn raise(ui: &App) {
+    ui.window().with_winit_window(|w| {
+        w.set_window_level(WindowLevel::Normal);
+        w.focus_window();
+    });
+    if let Some(hwnd) = hwnd(ui) {
+        unsafe { SetForegroundWindow(hwnd) };
+    }
+}
+
+/// Sends the window back to the desktop layer.
+pub fn lower(ui: &App) {
+    ui.window().with_winit_window(|w| w.set_window_level(WindowLevel::AlwaysOnBottom));
+}
+
+pub fn is_foreground(ui: &App) -> bool {
+    hwnd(ui).is_some_and(|h| unsafe { GetForegroundWindow() } == h)
+}
+
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_VALUE: &str = "GlassTodo";
+
+pub fn autostart_enabled() -> bool {
+    reg_string(RUN_KEY, RUN_VALUE).is_some()
+}
+
+/// Adds or removes the app from the user's startup programs. Returns the new state.
+pub fn set_autostart(on: bool) -> bool {
+    let key = to_wide(RUN_KEY);
+    let name = to_wide(RUN_VALUE);
+    if on {
+        let Ok(exe) = std::env::current_exe() else { return false };
+        let data = to_wide(&format!("\"{}\"", exe.display()));
+        unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                name.as_ptr(),
+                REG_SZ,
+                data.as_ptr() as *const _,
+                (data.len() * 2) as u32,
+            );
+        }
+    } else {
+        unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()) };
+    }
+    autostart_enabled()
+}
+
+/// Proof that this is the only running copy. A second copy asks this one to show itself.
+pub struct Instance {
+    show_request: HANDLE,
+}
+
+impl Instance {
+    /// True once per time another copy was started.
+    pub fn take_show_request(&self) -> bool {
+        unsafe { WaitForSingleObject(self.show_request, 0) == WAIT_OBJECT_0 }
+    }
+}
+
+/// None if another copy is already running; that copy has then been asked to show itself.
+pub fn single_instance() -> Option<Instance> {
+    let mutex_name = to_wide("Local\\GlassTodo.Instance");
+    let event_name = to_wide("Local\\GlassTodo.Show");
+    unsafe {
+        let mutex = CreateMutexW(std::ptr::null(), 0, mutex_name.as_ptr());
+        if !mutex.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
+            let event = OpenEventW(EVENT_MODIFY_STATE, 0, event_name.as_ptr());
+            if !event.is_null() {
+                SetEvent(event);
+            }
+            return None;
+        }
+        // the mutex handle is kept open for the life of the process
+        let show_request = CreateEventW(std::ptr::null(), 0, 0, event_name.as_ptr());
+        Some(Instance { show_request })
+    }
+}
+
+pub fn open_folder(path: &std::path::Path) {
+    let _ = std::process::Command::new("explorer").arg(path).spawn();
 }
 
 /// The primary monitor's work area (screen minus taskbar), in physical pixels.
